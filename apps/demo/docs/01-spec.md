@@ -1,8 +1,13 @@
 # Specification
 
-Capsule is an open standard for client-side article encryption using
-envelope encryption. It enables secure content delivery without
-requiring server-side authentication or permission systems.
+Capsule is Sesamy's implementation of Delegated Content Access (DCA):
+client-side article encryption using envelope encryption, where an
+issuer decides who receives the keys.
+
+> **Moving to the DCA standard.** This page describes Capsule's current
+> pre-standard wire format (`version: "0.10"`). Capsule is moving to the
+> [DCA v1 specification](https://github.com/publishlab/delegated-content-access).
+> The client will read both formats during the transition; see the roadmap.
 
 ## Architecture Overview
 

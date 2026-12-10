@@ -3,6 +3,28 @@
 Future protocol and library improvements under consideration.
 These are not yet implemented -- feedback is welcome.
 
+## Move to the DCA v1 standard
+
+[Planned]
+
+Capsule moves from its own wire format (`version: "0.10"`) to the
+[Delegated Content Access v1 specification](https://github.com/publishlab/delegated-content-access), so that Capsule
+interoperates with other DCA publishers and issuers.
+
+- Pages carry DCA v1 markup (`dca-data` and `dca-sealed-content`), and the
+  resourceJWT, key sealing, period keys and unlock request follow the specification.
+- Publishers generate and seal period keys themselves; no `rotationSecret` is
+  shared with the issuer.
+- The client takes the unlock URL from its configuration, not from the page.
+- Share links follow the specification's recipient-grant profile.
+
+The client reads both formats during the transition. Publishers switch to
+DCA v1 (a new major version of the PHP package), and `0.10` is removed once no
+`0.10` pages are being unlocked.
+
+The DCA v1 specification defines the issuer key envelope and the share-grant
+format, so the JWE and share-token proposals below are superseded by it.
+
 ## JWE for Issuer-Bound Key Wraps
 
 [Under consideration]
