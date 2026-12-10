@@ -1,0 +1,11 @@
+{
+  "mode": "pre",
+  "tag": "next",
+  "initialVersions": {
+    "capsule-demo": "0.1.0",
+    "@sesamy/demo-astro": "0.9.1",
+    "@sesamy/capsule": "0.13.0",
+    "@sesamy/capsule-server": "0.13.1"
+  },
+  "changesets": []
+}

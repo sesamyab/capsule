@@ -12,19 +12,12 @@ use Sesamy\Capsule\Publisher\Dca\Wrap;
 use Sesamy\Capsule\Publisher\Jwks\PublisherJwks;
 
 /**
- * Pinned, never-regenerate cross-language interop vectors.
+ * Pinned known-answer vectors from the 0.x JS publisher (DCA 0.10).
  *
- * Unlike InteropFixturesTest (which loads fixtures regenerated on every
- * `composer test:interop` run), these vectors live in tests/fixtures/static/
- * and are committed once. They catch lockstep refactors of the PHP and JS
- * implementations — if both sides are simultaneously broken in the same
- * direction, the dynamic round-trip would still pass; this test wouldn't.
- *
- * Regenerate intentionally with:
- *
- *     rm packages/capsule-publisher-php/tests/fixtures/static/*.json
- *     pnpm --filter @sesamy/capsule-server build
- *     node packages/capsule-server/scripts/generate-static-fixtures.mjs
+ * These vectors live in tests/fixtures/static/ and are frozen: they were
+ * generated once by @sesamy/capsule-server 0.x, whose generator script was
+ * removed when that package moved to DCA v1. If they ever have to be
+ * regenerated, do it from the last 0.x tag of @sesamy/capsule-server.
  */
 final class StaticFixturesTest extends TestCase
 {
@@ -110,8 +103,8 @@ final class StaticFixturesTest extends TestCase
         $path = self::FIXTURE_DIR . '/' . $filename;
         if (!file_exists($path)) {
             self::fail(
-                "Static fixture $filename missing — generate once with " .
-                "`node packages/capsule-server/scripts/generate-static-fixtures.mjs`",
+                "Static fixture $filename missing — these are frozen 0.10 fixtures; " .
+                "restore it from git",
             );
         }
         $body = file_get_contents($path);

@@ -39,7 +39,6 @@
         "sort-packages": true
     },
     "scripts": {
-        "test": "phpunit -c packages/capsule-publisher-php/phpunit.xml.dist",
-        "test:interop": "packages/capsule-publisher-php/scripts/run-interop.sh"
+        "test": "phpunit -c packages/capsule-publisher-php/phpunit.xml.dist"
     }
 }

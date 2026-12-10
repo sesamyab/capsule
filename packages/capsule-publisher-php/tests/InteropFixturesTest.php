@@ -14,12 +14,12 @@ use Sesamy\Capsule\Publisher\Dca\Wrap;
 use Sesamy\Capsule\Publisher\Jwks\PublisherJwks;
 
 /**
- * Interop fixtures from the JS publisher.
+ * Interop fixtures from the 0.x JS publisher (DCA 0.10).
  *
- * These tests fail loudly if the PHP primitives drift from the JS wire format.
- * Re-emit fixtures with:
- *
- *     node packages/capsule-server/scripts/emit-php-test-vectors.mjs
+ * These tests fail loudly if the PHP primitives drift from that wire format.
+ * The fixtures are frozen: the 0.x emitter script was removed when
+ * @sesamy/capsule-server moved to DCA v1. If they ever have to be
+ * regenerated, do it from the last 0.x tag of @sesamy/capsule-server.
  */
 final class InteropFixturesTest extends TestCase
 {
@@ -337,7 +337,7 @@ final class InteropFixturesTest extends TestCase
     {
         $path = self::FIXTURE_DIR . '/' . $filename;
         if (!file_exists($path)) {
-            self::fail("Fixture $filename missing — run `node packages/capsule-server/scripts/emit-php-test-vectors.mjs`");
+            self::fail("Fixture $filename missing — these are frozen 0.10 fixtures; restore it from git");
         }
         $body = file_get_contents($path);
         if ($body === false) {

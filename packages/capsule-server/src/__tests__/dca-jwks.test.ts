@@ -7,30 +7,17 @@
 
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 
-import { createDcaPublisher } from "../dca-publisher";
-import { createDcaIssuer } from "../dca-issuer";
 import {
     clearJwksCache,
     fetchJwks,
     JWKS_USER_AGENT,
     refreshJwks,
-    selectActiveKeys,
     type DcaJwksCache,
     type DcaJwksCacheEntry,
     type Jwk,
     type JwksDocument,
 } from "../dca-jwks";
-import {
-    generateEcdhP256KeyPair,
-    generateEcdsaP256KeyPair,
-    exportP256KeyPairPem,
-    exportEcdhP256PublicKeyAsJwk,
-    generateAesKeyBytes,
-    fromBase64Url,
-    encodeUtf8,
-    decodeUtf8,
-} from "../web-crypto";
-import { decryptContent } from "../encryption";
+import { generateEcdhP256KeyPair, exportP256KeyPairPem } from "../web-crypto";
 
 interface IssuerJwkBundle {
     kid: string;
@@ -41,7 +28,7 @@ interface IssuerJwkBundle {
 async function makeIssuerJwkBundle(kid: string, extras?: Partial<Jwk>): Promise<IssuerJwkBundle> {
     const pair = await generateEcdhP256KeyPair();
     const { privateKeyPem } = await exportP256KeyPairPem(pair.privateKey, pair.publicKey);
-    const jwk = await exportEcdhP256PublicKeyAsJwk(pair.publicKey);
+    const jwk = await globalThis.crypto.subtle.exportKey("jwk", pair.publicKey);
     return {
         kid,
         privateKeyPem,
@@ -88,321 +75,6 @@ beforeEach(() => {
 afterEach(() => {
     globalThis.fetch = realFetch;
     vi.restoreAllMocks();
-});
-
-// ============================================================================
-// selectActiveKeys — key filtering rules
-// ============================================================================
-
-describe("selectActiveKeys", () => {
-    it("includes keys with use=enc", async () => {
-        const b = await makeIssuerJwkBundle("k1", { use: "enc" });
-        expect(selectActiveKeys({ keys: [b.jwk] })).toHaveLength(1);
-    });
-
-    it("includes keys with no use claim", async () => {
-        const b = await makeIssuerJwkBundle("k1");
-        const noUse = { ...b.jwk };
-        delete noUse.use;
-        expect(selectActiveKeys({ keys: [noUse] })).toHaveLength(1);
-    });
-
-    it("excludes keys with use=sig", async () => {
-        const b = await makeIssuerJwkBundle("k1", { use: "sig" });
-        expect(selectActiveKeys({ keys: [b.jwk] })).toHaveLength(0);
-    });
-
-    it("excludes keys flagged status=retired", async () => {
-        const b = await makeIssuerJwkBundle("k1", { status: "retired" });
-        expect(selectActiveKeys({ keys: [b.jwk] })).toHaveLength(0);
-    });
-
-    it("excludes keys without a kid", async () => {
-        const b = await makeIssuerJwkBundle("k1");
-        const noKid = { ...b.jwk };
-        delete noKid.kid;
-        expect(selectActiveKeys({ keys: [noKid] })).toHaveLength(0);
-    });
-
-    it("excludes unsupported key types", () => {
-        const result = selectActiveKeys({
-            keys: [{ kty: "OKP", crv: "Ed25519", kid: "x", x: "aaaa" } as Jwk],
-        });
-        expect(result).toHaveLength(0);
-    });
-});
-
-// ============================================================================
-// Publisher render with JWKS
-// ============================================================================
-
-describe("Publisher render with jwksUri", () => {
-    async function setupPublisherKeys() {
-        const signingPair = await generateEcdsaP256KeyPair();
-        const signingPems = await exportP256KeyPairPem(signingPair.privateKey, signingPair.publicKey);
-        const rotationSecret = generateAesKeyBytes();
-        return { signingPems, rotationSecret };
-    }
-
-    it("with 1 active key, produces 1 entry per contentName (same behavior as PEM)", async () => {
-        const { signingPems, rotationSecret } = await setupPublisherKeys();
-        const issuerKey = await makeIssuerJwkBundle("k-2026-04");
-
-        const jwksUri = "https://issuer.test/.well-known/jwks.json";
-        stubJwksFetch(jwksUri, { keys: [issuerKey.jwk] });
-
-        const publisher = createDcaPublisher({
-            domain: "example.com",
-            signingKeyPem: signingPems.privateKeyPem,
-            rotationSecret,
-        });
-
-        const result = await publisher.render({
-            resourceId: "a-1",
-            contentItems: [{ contentName: "bodytext", content: "<p>One key</p>" }],
-            issuers: [
-                {
-                    issuerName: "sesamy",
-                    jwksUri,
-                    unlockUrl: "https://issuer.test/unlock",
-                    contentNames: ["bodytext"],
-                },
-            ],
-        });
-
-        const entry = result.manifest.issuers["sesamy"];
-        expect(entry.keys).toHaveLength(1);
-        expect(entry.keys[0].kid).toBe("k-2026-04");
-        expect(entry.keyId).toBeUndefined();
-    });
-
-    it("with 2 active keys, produces 2 wrapped entries per contentName; each is unwrappable by its matching private key", async () => {
-        const { signingPems, rotationSecret } = await setupPublisherKeys();
-        const keyOld = await makeIssuerJwkBundle("k-old");
-        const keyNew = await makeIssuerJwkBundle("k-new");
-
-        const jwksUri = "https://issuer.test/.well-known/jwks.json";
-        stubJwksFetch(jwksUri, { keys: [keyOld.jwk, keyNew.jwk] });
-
-        const publisher = createDcaPublisher({
-            domain: "rot.example.com",
-            signingKeyPem: signingPems.privateKeyPem,
-            rotationSecret,
-        });
-
-        const result = await publisher.render({
-            resourceId: "a-2",
-            contentItems: [{ contentName: "bodytext", content: "<p>Two keys</p>" }],
-            issuers: [
-                {
-                    issuerName: "sesamy",
-                    jwksUri,
-                    unlockUrl: "https://issuer.test/unlock",
-                    contentNames: ["bodytext"],
-                },
-            ],
-        });
-
-        const entry = result.manifest.issuers["sesamy"];
-        expect(entry.keys).toHaveLength(2);
-        const kids = entry.keys.map(k => k.kid);
-        expect(kids).toEqual(expect.arrayContaining(["k-old", "k-new"]));
-
-        // Each private key must be able to unwrap its matching entry.
-        for (const bundle of [keyOld, keyNew]) {
-            const issuer = createDcaIssuer({
-                issuerName: "sesamy",
-                privateKeyPem: bundle.privateKeyPem,
-                keyId: bundle.kid,
-                trustedPublisherKeys: {
-                    "rot.example.com": signingPems.publicKeyPem,
-                },
-            });
-
-            const response = await issuer.unlock(
-                {
-                    resourceJWT: result.manifest.resourceJWT,
-                    keys: entry.keys,
-                },
-                { grantedContentNames: ["bodytext"], deliveryMode: "direct" },
-            );
-
-            const keyEntry = response.keys[0];
-            expect(keyEntry.contentKey).toBeDefined();
-
-            const contentKeyBytes = fromBase64Url(keyEntry.contentKey!);
-            const c = result.manifest.content["bodytext"];
-            const decrypted = await decryptContent(
-                fromBase64Url(c.ciphertext),
-                contentKeyBytes,
-                fromBase64Url(c.iv),
-                encodeUtf8(c.aad),
-            );
-            expect(decodeUtf8(decrypted)).toBe("<p>Two keys</p>");
-        }
-    });
-
-    it("skips keys flagged status=retired", async () => {
-        const { signingPems, rotationSecret } = await setupPublisherKeys();
-        const keyActive = await makeIssuerJwkBundle("k-active");
-        const keyRetired = await makeIssuerJwkBundle("k-retired", { status: "retired" });
-
-        const jwksUri = "https://issuer.test/.well-known/jwks.json";
-        stubJwksFetch(jwksUri, { keys: [keyActive.jwk, keyRetired.jwk] });
-
-        const publisher = createDcaPublisher({
-            domain: "ret.example.com",
-            signingKeyPem: signingPems.privateKeyPem,
-            rotationSecret,
-        });
-
-        const result = await publisher.render({
-            resourceId: "a-3",
-            contentItems: [{ contentName: "bodytext", content: "<p>Retired excluded</p>" }],
-            issuers: [
-                {
-                    issuerName: "sesamy",
-                    jwksUri,
-                    unlockUrl: "https://issuer.test/unlock",
-                    contentNames: ["bodytext"],
-                },
-            ],
-        });
-
-        const entry = result.manifest.issuers["sesamy"];
-        expect(entry.keys).toHaveLength(1);
-        expect(entry.keys[0].kid).toBe("k-active");
-    });
-
-    it("throws with the URL in the message when JWKS fetch fails and no cache is available", async () => {
-        const { signingPems, rotationSecret } = await setupPublisherKeys();
-        const jwksUri = "https://issuer.test/.well-known/jwks.json";
-        stubJwksFetchFailure(jwksUri, "DNS failure");
-
-        const publisher = createDcaPublisher({
-            domain: "fail.example.com",
-            signingKeyPem: signingPems.privateKeyPem,
-            rotationSecret,
-        });
-
-        await expect(
-            publisher.render({
-                resourceId: "a-4",
-                contentItems: [{ contentName: "bodytext", content: "x" }],
-                issuers: [
-                    {
-                        issuerName: "sesamy",
-                        jwksUri,
-                        unlockUrl: "https://issuer.test/unlock",
-                        contentNames: ["bodytext"],
-                    },
-                ],
-            }),
-        ).rejects.toThrow(jwksUri);
-    });
-
-    it("uses cached copy and warns when JWKS fetch fails after a prior successful fetch", async () => {
-        const { signingPems, rotationSecret } = await setupPublisherKeys();
-        const key = await makeIssuerJwkBundle("k1");
-        const jwksUri = "https://issuer.test/.well-known/jwks.json";
-
-        // 1) Populate the cache with a successful fetch (max-age=0 so it expires immediately).
-        stubJwksFetch(jwksUri, { keys: [key.jwk] }, { cacheControl: "max-age=0" });
-
-        const publisher = createDcaPublisher({
-            domain: "cache.example.com",
-            signingKeyPem: signingPems.privateKeyPem,
-            rotationSecret,
-        });
-
-        const first = await publisher.render({
-            resourceId: "a-5",
-            contentItems: [{ contentName: "bodytext", content: "<p>primed</p>" }],
-            issuers: [
-                {
-                    issuerName: "sesamy",
-                    jwksUri,
-                    unlockUrl: "https://issuer.test/unlock",
-                    contentNames: ["bodytext"],
-                },
-            ],
-        });
-        expect(first.manifest.issuers["sesamy"].keys).toHaveLength(1);
-
-        // 2) Break the network; next render should reuse the stale cache and warn.
-        stubJwksFetchFailure(jwksUri, "upstream 503");
-        const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-
-        const second = await publisher.render({
-            resourceId: "a-5b",
-            contentItems: [{ contentName: "bodytext", content: "<p>cached</p>" }],
-            issuers: [
-                {
-                    issuerName: "sesamy",
-                    jwksUri,
-                    unlockUrl: "https://issuer.test/unlock",
-                    contentNames: ["bodytext"],
-                },
-            ],
-        });
-
-        expect(second.manifest.issuers["sesamy"].keys).toHaveLength(1);
-        expect(warn).toHaveBeenCalledTimes(1);
-        expect(warn.mock.calls[0][0]).toContain(jwksUri);
-    });
-
-    it("throws when both publicKeyPem and jwksUri are set", async () => {
-        const { signingPems, rotationSecret } = await setupPublisherKeys();
-        const pair = await generateEcdhP256KeyPair();
-        const { publicKeyPem } = await exportP256KeyPairPem(pair.privateKey, pair.publicKey);
-
-        const publisher = createDcaPublisher({
-            domain: "both.example.com",
-            signingKeyPem: signingPems.privateKeyPem,
-            rotationSecret,
-        });
-
-        await expect(
-            publisher.render({
-                resourceId: "a-6",
-                contentItems: [{ contentName: "bodytext", content: "x" }],
-                issuers: [
-                    {
-                        issuerName: "sesamy",
-                        publicKeyPem,
-                        jwksUri: "https://issuer.test/.well-known/jwks.json",
-                        keyId: "k",
-                        unlockUrl: "https://issuer.test/unlock",
-                        contentNames: ["bodytext"],
-                    },
-                ],
-            }),
-        ).rejects.toThrow(/mutually exclusive/);
-    });
-
-    it("throws when neither publicKeyPem nor jwksUri is set", async () => {
-        const { signingPems, rotationSecret } = await setupPublisherKeys();
-
-        const publisher = createDcaPublisher({
-            domain: "none.example.com",
-            signingKeyPem: signingPems.privateKeyPem,
-            rotationSecret,
-        });
-
-        await expect(
-            publisher.render({
-                resourceId: "a-7",
-                contentItems: [{ contentName: "bodytext", content: "x" }],
-                issuers: [
-                    {
-                        issuerName: "sesamy",
-                        unlockUrl: "https://issuer.test/unlock",
-                        contentNames: ["bodytext"],
-                    },
-                ],
-            }),
-        ).rejects.toThrow(/publicKeyPem or jwksUri/);
-    });
 });
 
 // ============================================================================
@@ -507,12 +179,12 @@ describe("Cache-Control freshness", () => {
         const cache = createCountingCache();
         const before = Date.now();
         await fetchJwks(jwksUri, { cache });
+        const after = Date.now();
         const entry = cache.map.get(jwksUri)!;
 
-        // freshUntil ≈ now + 3600s
-        const minutesFresh = (entry.freshUntil - before) / 1000 / 60;
-        expect(minutesFresh).toBeGreaterThan(55);
-        expect(minutesFresh).toBeLessThanOrEqual(60);
+        // freshUntil = (clock read during the fetch) + 3600s
+        expect(entry.freshUntil).toBeGreaterThanOrEqual(before + 3600_000);
+        expect(entry.freshUntil).toBeLessThanOrEqual(after + 3600_000);
     });
 });
 
@@ -635,48 +307,5 @@ describe("Pluggable DcaJwksCache", () => {
         const staleAfterFresh = entry.staleUntil - entry.freshUntil;
         expect(staleAfterFresh).toBeGreaterThanOrEqual(120 * 1000 - 10);
         expect(staleAfterFresh).toBeLessThanOrEqual(120 * 1000 + 10);
-    });
-
-    it("publisher config threads jwksCache and jwksStaleWindowSeconds to fetchJwks", async () => {
-        const signingPair = await generateEcdsaP256KeyPair();
-        const signingPems = await exportP256KeyPairPem(signingPair.privateKey, signingPair.publicKey);
-        const rotationSecret = generateAesKeyBytes();
-
-        const k = await makeIssuerJwkBundle("k");
-        const jwksUri = "https://issuer.test/.well-known/jwks.json";
-        stubJwksFetch(jwksUri, { keys: [k.jwk] }, { cacheControl: "max-age=300" });
-
-        const map = new Map<string, DcaJwksCacheEntry>();
-        const cache: DcaJwksCache = {
-            get(url) { return map.get(url); },
-            set(url, entry) { map.set(url, entry); },
-        };
-
-        const publisher = createDcaPublisher({
-            domain: "cfg.example.com",
-            signingKeyPem: signingPems.privateKeyPem,
-            rotationSecret,
-            jwksCache: cache,
-            jwksStaleWindowSeconds: 7 * 24 * 3600, // 7 days
-        });
-
-        await publisher.render({
-            resourceId: "a",
-            contentItems: [{ contentName: "bodytext", content: "x" }],
-            issuers: [
-                {
-                    issuerName: "sesamy",
-                    jwksUri,
-                    unlockUrl: "https://issuer.test/unlock",
-                    contentNames: ["bodytext"],
-                },
-            ],
-        });
-
-        const entry = map.get(jwksUri)!;
-        expect(entry).toBeDefined();
-        const staleAfterFresh = entry.staleUntil - entry.freshUntil;
-        expect(staleAfterFresh).toBeGreaterThanOrEqual(7 * 24 * 3600 * 1000 - 10);
-        expect(staleAfterFresh).toBeLessThanOrEqual(7 * 24 * 3600 * 1000 + 10);
     });
 });
