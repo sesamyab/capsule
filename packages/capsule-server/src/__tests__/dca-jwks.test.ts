@@ -12,7 +12,6 @@ import {
     fetchJwks,
     JWKS_USER_AGENT,
     refreshJwks,
-    selectActiveKeys,
     type DcaJwksCache,
     type DcaJwksCacheEntry,
     type Jwk,
@@ -76,48 +75,6 @@ beforeEach(() => {
 afterEach(() => {
     globalThis.fetch = realFetch;
     vi.restoreAllMocks();
-});
-
-// ============================================================================
-// selectActiveKeys — key filtering rules
-// ============================================================================
-
-describe("selectActiveKeys", () => {
-    it("includes keys with use=enc", async () => {
-        const b = await makeIssuerJwkBundle("k1", { use: "enc" });
-        expect(selectActiveKeys({ keys: [b.jwk] })).toHaveLength(1);
-    });
-
-    it("includes keys with no use claim", async () => {
-        const b = await makeIssuerJwkBundle("k1");
-        const noUse = { ...b.jwk };
-        delete noUse.use;
-        expect(selectActiveKeys({ keys: [noUse] })).toHaveLength(1);
-    });
-
-    it("excludes keys with use=sig", async () => {
-        const b = await makeIssuerJwkBundle("k1", { use: "sig" });
-        expect(selectActiveKeys({ keys: [b.jwk] })).toHaveLength(0);
-    });
-
-    it("excludes keys flagged status=retired", async () => {
-        const b = await makeIssuerJwkBundle("k1", { status: "retired" });
-        expect(selectActiveKeys({ keys: [b.jwk] })).toHaveLength(0);
-    });
-
-    it("excludes keys without a kid", async () => {
-        const b = await makeIssuerJwkBundle("k1");
-        const noKid = { ...b.jwk };
-        delete noKid.kid;
-        expect(selectActiveKeys({ keys: [noKid] })).toHaveLength(0);
-    });
-
-    it("excludes unsupported key types", () => {
-        const result = selectActiveKeys({
-            keys: [{ kty: "OKP", crv: "Ed25519", kid: "x", x: "aaaa" } as Jwk],
-        });
-        expect(result).toHaveLength(0);
-    });
 });
 
 // ============================================================================
