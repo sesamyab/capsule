@@ -19,11 +19,11 @@ final class EcdsaP256
     private const COORD_LEN = 32;
 
     /**
-     * Sign $data with $privateKeyPem and return a 64-byte IEEE P1363 signature.
+     * Sign $data and return a 64-byte IEEE P1363 signature.
      */
-    public static function sign(string $data, string $privateKeyPem): string
+    public static function sign(string $data, \OpenSSLAsymmetricKey|string $privateKey): string
     {
-        $key = openssl_pkey_get_private($privateKeyPem);
+        $key = is_string($privateKey) ? openssl_pkey_get_private($privateKey) : $privateKey;
         if ($key === false) {
             throw new \InvalidArgumentException('Invalid ECDSA private key PEM');
         }

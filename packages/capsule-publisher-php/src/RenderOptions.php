@@ -5,26 +5,21 @@ declare(strict_types=1);
 namespace Sesamy\Capsule\Publisher;
 
 /**
- * Options for one render call. Mirrors `DcaRenderOptions`.
+ * One render. Mirrors `DcaRenderInput`.
  */
 final class RenderOptions
 {
     /**
-     * @param list<ContentItem>      $contentItems
-     * @param list<IssuerConfig>     $issuers
-     * @param array<string,mixed>    $resourceData publisher metadata embedded in resourceJWT.data
+     * @param string                       $resourceId the article's id
+     * @param array<mixed>|\stdClass       $data       a JSON object, signed into the resourceJWT as `data`. Sesamy reads
+     *                                                 `entitlementScopes` (list of strings), `paywallUrl` and `resourceUrl`
+     *                                                 (https URLs), checked when present. Nested empty objects are `new \stdClass()`.
+     * @param list<ContentItem>            $items
      */
     public function __construct(
         public readonly string $resourceId,
-        public readonly array $contentItems,
-        public readonly array $issuers,
-        public readonly array $resourceData = [],
+        public readonly array|\stdClass $data,
+        public readonly array $items,
     ) {
-        if ($contentItems === []) {
-            throw new \InvalidArgumentException('At least one ContentItem is required');
-        }
-        if ($issuers === []) {
-            throw new \InvalidArgumentException('At least one IssuerConfig is required');
-        }
     }
 }

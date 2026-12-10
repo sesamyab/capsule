@@ -4,75 +4,28 @@ declare(strict_types=1);
 
 namespace Sesamy\Capsule\Publisher;
 
-use Sesamy\Capsule\Publisher\Crypto\Encoding;
-use Sesamy\Capsule\Publisher\Jwks\IssuerJwksResolver;
-
 /**
- * Publisher configuration.
- *
- * Mirrors `DcaPublisherConfig` in packages/capsule-server/src/dca-types.ts.
+ * Publisher configuration. Mirrors `DcaPublisherConfig` of
+ * `@sesamy/capsule-server`; `new Publisher($config)` checks it.
  */
 final class PublisherConfig
 {
-    public readonly string $rotationSecretBytes;
-
+    /**
+     * @param string             $origin          canonical https origin of the site, e.g. "https://www.acme-news.example"
+     * @param string             $signingKeyPem   ES256 (ECDSA P-256) private key, PEM. Signs resourceJWTs and share grants.
+     * @param string             $signingKid      the `kid` header of every resourceJWT and share grant
+     * @param list<IssuerConfig> $issuers         every issuer gets every item's content key and every access group's period keys
+     * @param string|null        $periodKeySecret 32 random bytes, base64 or base64url. Period keys are derived from it. Required
+     *                                            when an item names accessGroups. Unique to this site, the same on every node.
+     * @param int                $periodMinutes   period length in minutes; divides 1440, at least 5. The same on every node.
+     */
     public function __construct(
-        public readonly string $domain,
+        public readonly string $origin,
         public readonly string $signingKeyPem,
-        string $rotationSecret,
-        public readonly ?string $signingKeyId = null,
-        public readonly int $rotationIntervalHours = 1,
-        public readonly ?IssuerJwksResolver $issuerJwksResolver = null,
-        bool $rotationSecretIsBase64 = true,
-        public readonly ?string $vendorId = null,
+        public readonly string $signingKid,
+        public readonly array $issuers,
+        public readonly ?string $periodKeySecret = null,
+        public readonly int $periodMinutes = 60,
     ) {
-        $this->rotationSecretBytes = $rotationSecretIsBase64
-            ? self::decodeBase64Secret($rotationSecret)
-            : $rotationSecret;
-
-        if ($vendorId !== null && !preg_match('/^[a-z0-9][a-z0-9-]*$/', $vendorId)) {
-            throw new \InvalidArgumentException(
-                "PublisherConfig::vendorId must match /^[a-z0-9][a-z0-9-]*$/ — got \"$vendorId\""
-            );
-        }
-    }
-
-    /**
-     * Build the unlock URL for the hosted Sesamy issuer for this config's vendor.
-     * Returns null when vendorId is not set.
-     */
-    public function sesamyUnlockUrl(): ?string
-    {
-        return $this->vendorId !== null
-            ? "https://api2.sesamy.com/capsule/vendors/{$this->vendorId}/unlock"
-            : null;
-    }
-
-    /**
-     * Build the issuer JWKS URI for the hosted Sesamy issuer for this config's vendor.
-     * Returns null when vendorId is not set.
-     */
-    public function sesamyJwksUri(): ?string
-    {
-        return $this->vendorId !== null
-            ? "https://api2.sesamy.com/capsule/vendors/{$this->vendorId}/.well-known/jwks.json"
-            : null;
-    }
-
-    private static function decodeBase64Secret(string $secret): string
-    {
-        // Accept either base64url or standard base64. Defensive — same as the JS path
-        // that allows passing a `string` rotationSecret (decoded with fromBase64).
-        $normalised = strtr($secret, '-_', '+/');
-        $pad = strlen($normalised) % 4;
-        if ($pad !== 0) {
-            $normalised .= str_repeat('=', 4 - $pad);
-        }
-        $decoded = base64_decode($normalised, true);
-        if ($decoded === false) {
-            // Fall back to treating as raw bytes if it doesn't look base64.
-            return $secret;
-        }
-        return $decoded;
     }
 }
