@@ -130,8 +130,10 @@ describe("createDcaPublisher refuses a bad configuration", () => {
         await expect(createDcaPublisher(withIssuer({ limits: { maxItems: 20 } }))).rejects.toThrow(
             /invalid issuer request limit maxItems/,
         );
-        // RSA below 2048 bits is refused when the first key is sealed to it.
-        await expect(render(withIssuer({ publicKeyPem: rsa1024.publicKeyPem }))).rejects.toThrow(/2048/);
+        // RSA below 2048 bits is refused up front, not on the first render.
+        await expect(createDcaPublisher(withIssuer({ publicKeyPem: rsa1024.publicKeyPem }))).rejects.toThrow(
+            /RSA key of 1024 bits; at least 2048 are required/,
+        );
         await expect(render(withIssuer({ publicKeyPem: rsa2048.publicKeyPem }))).resolves.toBeDefined();
     });
 });
