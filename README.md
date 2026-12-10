@@ -16,8 +16,9 @@ What changes for integrators:
 How we will roll it out:
 
 1. `@sesamy/capsule` reads both formats, so existing pages keep working.
-2. `@sesamy/capsule-server` and `sesamy/capsule-publisher` render DCA v1. For the PHP package this is a new major version.
-3. Once no `0.10` pages are being unlocked, `0.10` support is removed.
+2. Issuers accept DCA v1 unlock requests alongside `0.10`. This includes the hosted Sesamy issuer, which today derives wrap keys from the shared `rotationSecret` and ignores the keys a publisher wraps. Until it is upgraded it cannot return the period keys of a DCA v1 page, so readers could not unlock those pages.
+3. `@sesamy/capsule-server` and `sesamy/capsule-publisher` render DCA v1. For the PHP package this is a new major version. Switch a publisher only after its issuer accepts DCA v1 requests; until then, keep rendering `0.10`.
+4. Once no `0.10` pages are being unlocked, `0.10` support is removed from the client and the issuers.
 
 The DCA v1 specification is a public working draft. Capsule will track a specific draft revision and say which one in each release.
 

@@ -18,16 +18,18 @@ interoperates with other DCA publishers and issuers.
 - The client takes the unlock URL from its configuration, not from the page.
 - Share links follow the specification's recipient-grant profile.
 
-The client reads both formats during the transition. Publishers switch to
-DCA v1 (a new major version of the PHP package), and `0.10` is removed once no
-`0.10` pages are being unlocked.
+The client reads both formats during the transition, and issuers (including
+the hosted Sesamy issuer) accept DCA v1 unlock requests alongside `0.10`.
+Publishers switch to DCA v1 (a new major version of the PHP package) only after
+their issuer accepts DCA v1, and `0.10` is removed once no `0.10` pages are
+being unlocked.
 
 The DCA v1 specification defines the issuer key envelope and the share-grant
 format, so the JWE and share-token proposals below are superseded by it.
 
 ## JWE for Issuer-Bound Key Wraps
 
-[Under consideration]
+[Superseded by DCA v1]
 
 When the publisher wraps keys for an issuer, `wrapEcdhP256()` produces a custom
 binary blob stored in `DcaIssuerKey.contentKey` and `DcaWrappedIssuerWrapKey.key`:
@@ -72,7 +74,7 @@ standard JWE segments.
 
 ## Standard JWT Claims for Share Link Tokens
 
-[Under consideration]
+[Superseded by DCA v1]
 
 Share link tokens currently use custom claim names (`domain`, `resourceId`, `type`) similar to the old resource JWTs.
 The same RFC 7519 mapping applied to `resourceJWT` in v0.7 should be applied to share tokens:
