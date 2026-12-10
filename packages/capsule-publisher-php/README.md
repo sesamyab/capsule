@@ -72,11 +72,11 @@ $publisher = new Publisher(new PublisherConfig(
 
 ## Compatibility tests
 
-This package is locked to DCA manifest version `0.10`. Compatibility with the JS publisher (`@sesamy/capsule-server`) is verified in **both directions** — neither side can drift without a test failing in CI.
+This package is locked to DCA manifest version `0.10`, the format of `@sesamy/capsule-server` 0.x. `@sesamy/capsule-server` 1.0 moved to DCA v1, so the PHP ↔ JS interop loop that regenerated fixtures from the JS package is gone.
 
-### PHP consumes JS ([tests/InteropFixturesTest.php](tests/InteropFixturesTest.php))
+### Frozen 0.10 fixtures ([tests/InteropFixturesTest.php](tests/InteropFixturesTest.php), [tests/StaticFixturesTest.php](tests/StaticFixturesTest.php))
 
-The JS package emits canonical fixtures into [tests/fixtures/](tests/fixtures/) which PHPUnit then validates byte-for-byte:
+[tests/fixtures/](tests/fixtures/) holds fixtures emitted by the 0.x JS publisher, committed and frozen. PHPUnit validates them byte-for-byte:
 
 | Fixture                            | What PHP asserts                                                         |
 | ---------------------------------- | ------------------------------------------------------------------------ |
@@ -86,34 +86,13 @@ The JS package emits canonical fixtures into [tests/fixtures/](tests/fixtures/) 
 | `js-rendered-manifest-ecdh.json`   | PHP unwraps the contentKey (ECDH-P256) and AES-decrypts the body         |
 | `js-rendered-manifest-rsa.json`    | PHP unwraps the contentKey (RSA-OAEP-SHA256) and AES-decrypts the body   |
 
-### JS consumes PHP ([packages/capsule-server/src/\_\_tests\_\_/php-interop.test.ts](../capsule-server/src/__tests__/php-interop.test.ts))
+[tests/fixtures/static/](tests/fixtures/static/) holds pinned known-answer vectors from the same 0.x publisher.
 
-PHP renders manifests with the same pinned keys; Vitest then exercises the JS issuer primitives against them:
-
-| Fixture                              | What JS asserts                                                       |
-| ------------------------------------ | --------------------------------------------------------------------- |
-| `php-rendered-manifest-ecdh.json`    | resourceJWT signature verifies, contentKey unwraps via ECDH, body OK  |
-| `php-rendered-manifest-rsa.json`     | resourceJWT signature verifies, contentKey unwraps via RSA, body OK   |
-| (same fixture)                       | Scope wrapKey unwraps and itself unwraps the contentKey               |
+If they ever have to be regenerated, do it from the last 0.x tag of `@sesamy/capsule-server`, whose scripts produced them; the current JS package cannot.
 
 ### CI
 
-[.github/workflows/php-ci.yml](../../.github/workflows/php-ci.yml) runs both sides on every PR:
-
-- **`phpunit`** — matrix over PHP 8.1 / 8.2 / 8.3 / 8.4, runs PHPUnit (consumes the committed JS-emitted fixtures).
-- **`interop`** — installs both PHP and Node, regenerates fresh fixtures from scratch, and runs PHPUnit + Vitest end-to-end.
-
-The existing JS [.github/workflows/unit-tests.yml](../../.github/workflows/unit-tests.yml) already covers PHP→JS too, since `pnpm test` picks up `php-interop.test.ts` and the PHP-rendered manifests are committed.
-
-### When you change the wire format
-
-Run the whole loop locally and commit the regenerated fixtures with the change:
-
-```bash
-composer test:interop
-```
-
-This rebuilds `@sesamy/capsule-server`, regenerates the JS-emitted fixtures, has PHP re-render the matching manifests for the JS suite, and runs both PHPUnit and Vitest. If both go green, the wire format is consistent.
+[.github/workflows/php-ci.yml](../../.github/workflows/php-ci.yml) runs PHPUnit on every PR, over PHP 8.1 / 8.2 / 8.3 / 8.4.
 
 ## Development
 
@@ -121,8 +100,7 @@ Run from the repo root (composer.json lives there so the JS workspace and PHP pa
 
 ```bash
 composer install
-composer test                  # PHPUnit only (uses committed fixtures)
-composer test:interop          # full PHP ↔ JS loop with fresh fixtures
+composer test                  # PHPUnit (uses the committed fixtures)
 ```
 
 ## Releasing
@@ -131,7 +109,7 @@ Releases are published to Packagist automatically — Packagist watches this rep
 
 To cut a PHP release:
 
-1. Make sure `composer test:interop` is green on `main`.
+1. Make sure `composer test` (and the PHP CI workflow) is green on `main`.
 2. Decide the next version following SemVer (`vMAJOR.MINOR.PATCH`).
 3. Tag and push:
    ```bash
