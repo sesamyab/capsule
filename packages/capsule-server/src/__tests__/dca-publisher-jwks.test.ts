@@ -1,5 +1,6 @@
 /**
- * DCA publisher-JWKS tests — issuers resolve publisher signing keys via JWKS.
+ * DCA publisher-JWKS tests — the JWKS a publisher builds lets an issuer
+ * verify that publisher's resourceJWTs by their kid.
  *
  * These tests stub globalThis.fetch so JWKS documents can be served
  * deterministically, without network I/O.
@@ -12,16 +13,12 @@ import {
     buildPublisherJwk,
     buildPublisherJwksDocument,
 } from "../dca-publisher-jwks";
-import {
-    clearJwksCache,
-    selectActivePublisherKeys,
-    resolvePublisherKey,
-    type JwksDocument,
-} from "../dca-jwks";
+import { clearJwksCache, fetchJwks, type JwksDocument } from "../dca-jwks";
 import {
     generateEcdhP256KeyPair,
     generateEcdsaP256KeyPair,
     exportP256KeyPairPem,
+    importEcdsaP256PublicKeyFromJwk,
 } from "../web-crypto";
 import { decodeJwt, unlockWith } from "./support/dca-v1";
 
@@ -166,100 +163,20 @@ describe("buildPublisherJwksDocument", () => {
 });
 
 // ============================================================================
-// selectActivePublisherKeys
-// ============================================================================
-
-describe("selectActivePublisherKeys", () => {
-    it("accepts sig-use EC P-256 keys", async () => {
-        const a = await makePublisherBundle("sig-a");
-        const doc = await buildPublisherJwksDocument([
-            { publicKeyPem: a.publicKeyPem, kid: a.kid },
-        ]);
-        expect(selectActivePublisherKeys(doc)).toHaveLength(1);
-    });
-
-    it("excludes retired, enc-use, and non-EC keys", async () => {
-        const a = await makePublisherBundle("sig-a");
-        const base = await buildPublisherJwk({ publicKeyPem: a.publicKeyPem, kid: "active" });
-        const retired = await buildPublisherJwk({
-            publicKeyPem: a.publicKeyPem,
-            kid: "retired",
-            status: "retired",
-        });
-        const encUse = { ...base, kid: "enc-use", use: "enc" };
-        const rsa = { kty: "RSA", kid: "rsa", n: "x", e: "AQAB", use: "sig" } as const;
-        const active = selectActivePublisherKeys({
-            keys: [base, retired, encUse, rsa],
-        });
-        expect(active.map((k) => k.kid)).toEqual(["active"]);
-    });
-});
-
-// ============================================================================
-// resolvePublisherKey
-// ============================================================================
-
-describe("resolvePublisherKey", () => {
-    it("returns the key matching the requested kid", async () => {
-        const a = await makePublisherBundle("sig-a");
-        const b = await makePublisherBundle("sig-b");
-        const doc = await buildPublisherJwksDocument([
-            { publicKeyPem: a.publicKeyPem, kid: a.kid },
-            { publicKeyPem: b.publicKeyPem, kid: b.kid },
-        ]);
-        stubJwksFetch(PUBLISHER_JWKS_URL, doc);
-
-        const resolved = await resolvePublisherKey(PUBLISHER_JWKS_URL, "sig-b");
-        expect(resolved.kid).toBe("sig-b");
-    });
-
-    it("force-refreshes on unknown kid before failing", async () => {
-        const a = await makePublisherBundle("sig-a");
-        const b = await makePublisherBundle("sig-b");
-        let current: JwksDocument = await buildPublisherJwksDocument([
-            { publicKeyPem: a.publicKeyPem, kid: a.kid },
-        ]);
-        const { calls } = stubJwksFetch(PUBLISHER_JWKS_URL, () => current, {
-            cacheControl: "max-age=3600",
-        });
-
-        // First fetch populates cache.
-        const first = await resolvePublisherKey(PUBLISHER_JWKS_URL, "sig-a");
-        expect(first.kid).toBe("sig-a");
-        expect(calls()).toBe(1);
-
-        // Rotate: cache still has old doc, but upstream now has the new key.
-        current = await buildPublisherJwksDocument([
-            { publicKeyPem: a.publicKeyPem, kid: a.kid },
-            { publicKeyPem: b.publicKeyPem, kid: b.kid },
-        ]);
-
-        const second = await resolvePublisherKey(PUBLISHER_JWKS_URL, "sig-b");
-        expect(second.kid).toBe("sig-b");
-        // One extra fetch: the force-refresh after the initial cache-miss-on-kid.
-        expect(calls()).toBe(2);
-    });
-
-    it("throws when the kid is not in the JWKS even after refresh", async () => {
-        const a = await makePublisherBundle("sig-a");
-        const doc = await buildPublisherJwksDocument([
-            { publicKeyPem: a.publicKeyPem, kid: a.kid },
-        ]);
-        stubJwksFetch(PUBLISHER_JWKS_URL, doc);
-        await expect(
-            resolvePublisherKey(PUBLISHER_JWKS_URL, "missing"),
-        ).rejects.toThrow(/no active signing key with kid="missing"/);
-    });
-});
-
-// ============================================================================
 // End-to-end: v1 resourceJWT kid → publisher JWKS → reference issuer verify
 // ============================================================================
 
+/** The key under `kid` in the publisher JWKS at `url`, as an issuer would look it up. */
+async function verifyKeyFromJwks(url: string, kid: string) {
+    const jwk = (await fetchJwks(url)).keys.find((key) => key.kid === kid);
+    if (!jwk) throw new Error(`no key with kid "${kid}" in ${url}`);
+    return importEcdsaP256PublicKeyFromJwk(jwk);
+}
+
 /**
- * Render with the v1 publisher, resolve the verify key the way an issuer
- * does (by the resourceJWT header kid, from the publisher JWKS), and ask the
- * reference issuer to open the page under that key.
+ * Render with the v1 publisher, look the verify key up by the resourceJWT
+ * header kid in the publisher JWKS, and ask the reference issuer to open the
+ * page under that key.
  */
 async function renderAndUnlock(signer: PublisherBundle): Promise<{ status: number; code?: string }> {
     const issuer = await makeIssuerBundle("iss-1");
@@ -275,11 +192,11 @@ async function renderAndUnlock(signer: PublisherBundle): Promise<{ status: numbe
         items: [{ name: "bodytext", value: "<p>secret</p>" }],
     });
     const { kid } = decodeJwt(dcaData.resourceJWT).header;
-    const resolved = await resolvePublisherKey(PUBLISHER_JWKS_URL, kid);
+    const publisherPublicKey = await verifyKeyFromJwks(PUBLISHER_JWKS_URL, kid);
     const result = await unlockWith({
         dcaData,
         issuerName: "sesamy",
-        publisherPublicKey: resolved.key,
+        publisherPublicKey,
         kid,
         openingKey: { keyId: issuer.keyId, algorithm: "ecdh-p256", privateKeyPem: issuer.privateKeyPem },
         grant: { contentNames: ["bodytext"] },
@@ -308,25 +225,6 @@ describe("publisher JWKS end-to-end", () => {
             ]),
         );
         expect(await renderAndUnlock(newKey)).toEqual({ status: 200, code: undefined });
-    });
-
-    it("force-refreshes the JWKS on an unknown kid (publisher rotated)", async () => {
-        const oldKey = await makePublisherBundle("sig-old");
-        const newKey = await makePublisherBundle("sig-new");
-        let current = await buildPublisherJwksDocument([
-            { publicKeyPem: oldKey.publicKeyPem, kid: oldKey.kid },
-        ]);
-        const { calls } = stubJwksFetch(PUBLISHER_JWKS_URL, () => current, {
-            cacheControl: "max-age=3600",
-        });
-        await resolvePublisherKey(PUBLISHER_JWKS_URL, oldKey.kid);
-        expect(calls()).toBe(1);
-
-        current = await buildPublisherJwksDocument([
-            { publicKeyPem: newKey.publicKeyPem, kid: newKey.kid },
-        ]);
-        expect(await renderAndUnlock(newKey)).toEqual({ status: 200, code: undefined });
-        expect(calls()).toBeGreaterThanOrEqual(2);
     });
 
     it("the issuer refuses when the JWKS key under that kid is not the signer's", async () => {

@@ -36,7 +36,7 @@ export interface PublisherJwkInput {
     /**
      * Mark a key as retired so issuers ignore it for new verifications
      * while the JWKS still lists it for debugging/rotation overlap.
-     * Non-standard but honored by {@link selectActivePublisherKeys}.
+     * Non-standard; issuers that honor it skip the key.
      */
     status?: "retired";
 }

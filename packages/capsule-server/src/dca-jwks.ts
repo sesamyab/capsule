@@ -1,11 +1,5 @@
 /**
- * DCA JWKS — fetch, cache, and select issuer public keys from a JWKS URL.
- *
- * Supports RFC 7517 JWKS documents with kty=EC (crv=P-256) and kty=RSA keys.
- * Keys are filtered to those suitable for encryption wrapping:
- *   - use === "enc" OR use claim absent
- *   - status !== "retired" (custom, honored if present)
- *   - kid is required
+ * DCA JWKS — fetch and cache RFC 7517 JWKS documents by URL.
  *
  * Caching
  * -------
@@ -14,15 +8,12 @@
  * network hop. When an entry is past its freshness window, we attempt a
  * refresh. If the refresh fails but a cached copy exists and is still within
  * the stale window (default 30 days past freshness), we serve it with a
- * console warning — availability beats freshness for wrap operations, since
- * issuer private-key rotation is rare.
+ * console warning — availability beats freshness, since key rotation is rare.
  *
  * The cache backend is pluggable via {@link DcaJwksCache} so deployments on
  * Cloudflare Workers, Redis, or similar can persist across process restarts.
  * The default is an in-memory Map scoped to this module.
  */
-
-import { importEcdsaP256PublicKeyFromJwk, type WebCryptoKey } from "./web-crypto";
 
 export interface Jwk {
     kty: string;
@@ -34,19 +25,13 @@ export interface Jwk {
     y?: string;
     n?: string;
     e?: string;
-    /** Non-standard but honored: "retired" excludes the key from selection. */
+    /** Non-standard: "retired" tells consumers to skip the key. */
     status?: string;
     [extra: string]: unknown;
 }
 
 export interface JwksDocument {
     keys: Jwk[];
-}
-
-/** A publisher signing key resolved from a JWKS — imported and ready for verify(). */
-export interface ResolvedPublisherKey {
-    kid: string;
-    key: WebCryptoKey;
 }
 
 /**
@@ -138,59 +123,6 @@ function parseMaxAge(cacheControl: string | null): number | undefined {
     if (!match) return undefined;
     const n = Number(match[1]);
     return Number.isFinite(n) && n >= 0 ? n : undefined;
-}
-
-/**
- * Select JWKS keys suitable for wrapping: must carry a kid, must not be
- * flagged retired, must have use="enc" or an absent use claim.
- */
-export function selectActiveKeys(jwks: JwksDocument): Jwk[] {
-    if (!Array.isArray(jwks.keys)) return [];
-    return jwks.keys.filter((k) => {
-        if (!k || typeof k !== "object") return false;
-        if (typeof k.kid !== "string" || k.kid === "") return false;
-        if (k.status === "retired") return false;
-        if (k.use !== undefined && k.use !== "enc") return false;
-        if (k.kty === "EC") {
-            if (k.crv !== "P-256") return false;
-            if (typeof k.x !== "string" || k.x === "") return false;
-            if (typeof k.y !== "string" || k.y === "") return false;
-            return true;
-        }
-        if (k.kty === "RSA") {
-            if (typeof k.n !== "string" || k.n === "") return false;
-            if (typeof k.e !== "string" || k.e === "") return false;
-            return true;
-        }
-        return false;
-    });
-}
-
-/**
- * Select JWKS keys suitable for publisher JWT verification: must carry a kid,
- * must not be flagged retired, must have use="sig" or an absent use claim,
- * and must be EC P-256 (ES256). RSA signing keys are not supported.
- */
-export function selectActivePublisherKeys(jwks: JwksDocument): Jwk[] {
-    if (!Array.isArray(jwks.keys)) return [];
-    return jwks.keys.filter((k) => {
-        if (!k || typeof k !== "object") return false;
-        if (typeof k.kid !== "string" || k.kid === "") return false;
-        if (k.status === "retired") return false;
-        if (k.use !== undefined && k.use !== "sig") return false;
-        if (k.kty !== "EC" || k.crv !== "P-256") return false;
-        return true;
-    });
-}
-
-async function importPublisherJwk(jwk: Jwk): Promise<ResolvedPublisherKey> {
-    if (jwk.kty !== "EC" || jwk.crv !== "P-256") {
-        throw new Error(
-            `Unsupported publisher JWK kty="${jwk.kty}" crv="${jwk.crv ?? ""}" (expected EC P-256)`,
-        );
-    }
-    const key = await importEcdsaP256PublicKeyFromJwk(jwk);
-    return { kid: jwk.kid!, key };
 }
 
 /**
@@ -311,46 +243,6 @@ export async function refreshJwks(url: string, opts?: DcaJwksOptions): Promise<J
 
     const previouslyCached = await readCache(cache, url);
     return refreshAndCache(url, cache, staleWindowSeconds, fetchTimeoutMs, previouslyCached);
-}
-
-/**
- * Resolve a publisher signing key from a JWKS by kid. Fetches (or reuses
- * cached) the JWKS; if the requested kid is not in the active set, a force
- * refresh is attempted once before failing — this handles the case where
- * the publisher rotated after the last fetch.
- *
- * Pass `kid === undefined` to require that the JWKS contains exactly one
- * active key (convenience for JWTs without a `kid` header).
- */
-export async function resolvePublisherKey(
-    url: string,
-    kid: string | undefined,
-    opts?: DcaJwksOptions,
-): Promise<ResolvedPublisherKey> {
-    const pick = (jwks: JwksDocument): Jwk | undefined => {
-        const active = selectActivePublisherKeys(jwks);
-        if (active.length === 0) return undefined;
-        if (kid === undefined) {
-            return active.length === 1 ? active[0] : undefined;
-        }
-        return active.find((k) => k.kid === kid);
-    };
-
-    let jwks = await fetchJwks(url, opts);
-    let match = pick(jwks);
-    if (!match) {
-        jwks = await refreshJwks(url, opts);
-        match = pick(jwks);
-    }
-    if (!match) {
-        if (kid === undefined) {
-            throw new Error(
-                `JWKS at ${url}: expected exactly one active signing key but found ${selectActivePublisherKeys(jwks).length}`,
-            );
-        }
-        throw new Error(`JWKS at ${url}: no active signing key with kid="${kid}"`);
-    }
-    return importPublisherJwk(match);
 }
 
 /**
