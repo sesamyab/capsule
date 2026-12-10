@@ -121,6 +121,26 @@ final class PublisherConfigTest extends TestCase
         self::assertRefused('/signingKid is required/', static fn () => new Publisher(self::config(['signingKid' => ''])));
     }
 
+    public function testKidAndKeyIdMustBeUtf8(): void
+    {
+        self::assertRefused('/signingKid is not valid UTF-8/', static fn () => new Publisher(self::config(['signingKid' => "sign-\xff"])));
+        self::assertRefused(
+            '/keyId is not valid UTF-8/',
+            static fn () => new Publisher(self::config(['issuers' => [new IssuerConfig('sesamy', "enc-\xc3", self::$issuer['publicPem'])]])),
+        );
+    }
+
+    public function testASec1SigningKeyRendersAndVerifies(): void
+    {
+        $details = openssl_pkey_get_details(openssl_pkey_get_private(self::$signer['privatePem']));
+        $sec1 = Spec::ecPrivateSec1Pem($details['ec']['d'], $details['ec']['x'], $details['ec']['y']);
+        self::assertStringStartsWith('-----BEGIN EC PRIVATE KEY-----', $sec1);
+        $result = self::render(self::config(['signingKeyPem' => $sec1]));
+        $jwt = Spec::decodeJwt($result->dcaData['resourceJWT']);
+        self::assertSame('sign-1', $jwt['header']['kid']);
+        self::assertTrue(Spec::verifyEs256($jwt['signingInput'], $jwt['signature'], self::$signer['publicPem']));
+    }
+
     public function testPeriodMinutesMustDivideOneUtcDay(): void
     {
         foreach ([0, -60, 7, 1441] as $periodMinutes) {
@@ -236,13 +256,30 @@ final class PublisherConfigTest extends TestCase
             );
         }
         foreach (['paywallUrl', 'resourceUrl'] as $member) {
-            foreach (['/subscribe', 'http://www.acme-news.example/subscribe', 'acme', 1, ['https://x.example'], 'https://', 'https:// x'] as $value) {
+            foreach (
+                [
+                    '/subscribe', 'http://www.acme-news.example/subscribe', 'acme', 1, ['https://x.example'], 'https://', 'https:// x',
+                    'https://a<b', 'https://x:99999', 'https://user@', 'https://%zz', 'https://[::1',
+                    'https://www.acme-news.example/a b', "https://www.acme-news.example/a\tb", "https://www.acme-news.example/\x7f",
+                    'https://user:pw@www.acme-news.example/', 'https://www.acme-news.example\\evil.example/',
+                ] as $value
+            ) {
                 self::assertRefused(
                     "/data.$member must be an absolute https URL/",
                     static fn () => self::render(self::config(), null, [$member => $value]),
                     $member . '=' . json_encode($value),
                 );
             }
+        }
+        foreach (
+            [
+                'https://www.acme-news.example/articles/article-123?ref=home&x=%C3%A5#top',
+                'https://www.acme-news.example:8443/subscribe?plan=plus',
+                'HTTPS://www.acme-news.example',
+                "https://www.acme-news.example/sv/fr\u{e5}gor",
+            ] as $url
+        ) {
+            self::assertSame($url, self::render(self::config(), null, ['paywallUrl' => $url, 'resourceUrl' => $url])->dcaData['resource']['data']->resourceUrl);
         }
         $section = new \stdClass();
         $section->name = 'politics';

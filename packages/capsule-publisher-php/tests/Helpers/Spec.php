@@ -264,13 +264,19 @@ final class Spec
         return $key;
     }
 
+    /** A SEC1 `EC PRIVATE KEY` PEM (RFC 5915) for a P-256 key, from its raw d, x and y. */
+    public static function ecPrivateSec1Pem(string $d, string $x, string $y): string
+    {
+        $point = "\x04" . str_pad($x, 32, "\x00", STR_PAD_LEFT) . str_pad($y, 32, "\x00", STR_PAD_LEFT);
+        $der = "\x30\x77\x02\x01\x01\x04\x20" . str_pad($d, 32, "\x00", STR_PAD_LEFT)
+            . "\xa0\x0a\x06\x08\x2a\x86\x48\xce\x3d\x03\x01\x07\xa1\x44\x03\x42\x00" . $point;
+        return self::pem('EC PRIVATE KEY', $der);
+    }
+
     /** @param array<string,string> $jwk */
     public static function ecPrivateJwkToKey(array $jwk): \OpenSSLAsymmetricKey
     {
-        $point = "\x04" . str_pad(self::fromB64u($jwk['x']), 32, "\x00", STR_PAD_LEFT) . str_pad(self::fromB64u($jwk['y']), 32, "\x00", STR_PAD_LEFT);
-        $der = "\x30\x77\x02\x01\x01\x04\x20" . str_pad(self::fromB64u($jwk['d']), 32, "\x00", STR_PAD_LEFT)
-            . "\xa0\x0a\x06\x08\x2a\x86\x48\xce\x3d\x03\x01\x07\xa1\x44\x03\x42\x00" . $point;
-        $key = openssl_pkey_get_private(self::pem('EC PRIVATE KEY', $der));
+        $key = openssl_pkey_get_private(self::ecPrivateSec1Pem(self::fromB64u($jwk['d']), self::fromB64u($jwk['x']), self::fromB64u($jwk['y'])));
         if ($key === false) {
             throw new \RuntimeException('not a P-256 private JWK');
         }

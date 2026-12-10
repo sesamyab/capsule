@@ -57,6 +57,9 @@ final class Publisher
         if ($config->signingKid === '') {
             throw new PublisherException('signingKid is required');
         }
+        if (!Names::isUtf8($config->signingKid)) {
+            throw new PublisherException('signingKid is not valid UTF-8');
+        }
         $this->signingKid = $config->signingKid;
         $this->signingKey = self::importSigningKey($config->signingKeyPem);
         $this->periodKeys = $config->periodKeySecret === null
@@ -91,6 +94,9 @@ final class Publisher
             }
             if ($issuer->keyId === '') {
                 throw new PublisherException("issuer \"{$issuer->issuerName}\" needs a nonempty keyId");
+            }
+            if (!Names::isUtf8($issuer->keyId)) {
+                throw new PublisherException("issuer \"{$issuer->issuerName}\" keyId is not valid UTF-8");
             }
             $issuers[] = [
                 'issuerName' => $issuer->issuerName,
@@ -360,9 +366,21 @@ final class Publisher
         }
     }
 
+    /**
+     * An absolute https URL, admitted as a subset of what `new URL()` takes:
+     * the authority is a signable origin's host and port (no userinfo, no
+     * percent-encoding, no IPv6), and nothing in it is a space or a control
+     * character.
+     */
     private static function isHttpsUrl(mixed $value): bool
     {
-        return is_string($value) && preg_match('/^https:\/\/[^\/?#\s\\\\]+\S*\z/i', $value) === 1;
+        if (!is_string($value) || preg_match('/[\x00-\x20\x7f\\\\]/', $value) === 1) {
+            return false;
+        }
+        if (preg_match('/^https:\/\/([^\/?#]*)/i', $value, $m) !== 1) {
+            return false;
+        }
+        return Origin::isSignable('https://' . $m[1]);
     }
 
     private static function importSigningKey(string $pem): OpenSSLAsymmetricKey
