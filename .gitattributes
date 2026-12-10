@@ -28,4 +28,5 @@
 # PHP package internals not needed at install time.
 /packages/capsule-publisher-php/tests       export-ignore
 /packages/capsule-publisher-php/scripts     export-ignore
+/packages/capsule-publisher-php/interop     export-ignore
 /packages/capsule-publisher-php/phpunit.xml.dist export-ignore
