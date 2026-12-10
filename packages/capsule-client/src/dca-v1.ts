@@ -169,17 +169,13 @@ export class DcaV1Reader {
         }
 
         const opened = new Map<string, string>();
-        const lastMiss = new Map<string, unknown>();
         const openWith = async (open: Opener, wanted: string[]): Promise<void> => {
             for (const name of wanted) {
                 try {
                     opened.set(name, new TextDecoder().decode((await open(name)).bytes));
-                    lastMiss.delete(name);
                 } catch (err) {
-                    // "no key held" and "held key does not open it" leave the item for the next source.
-                    const code = dcaCode(err);
-                    if (code !== "no_key" && code !== "decrypt_failed") throw err;
-                    lastMiss.set(name, err);
+                    // No held key opens it (none held, or only stale ones): leave it for the next source.
+                    if (dcaCode(err) !== "no_key") throw err;
                 }
             }
         };
@@ -225,8 +221,7 @@ export class DcaV1Reader {
                 onError("unlock", unlockError.error);
                 throw unlockError.error;
             }
-            const err =
-                lastMiss.get(missing[0]!) ?? new Error(`DCA: no key provided for "${missing[0]}"`);
+            const err = new Error(`DCA: no key provided for "${missing[0]}"`);
             onError("decrypt", err);
             throw err;
         }

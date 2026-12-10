@@ -37,6 +37,18 @@ let opening: PemPair;
 let publisher: Awaited<ReturnType<typeof createDcaPublisher>>;
 
 beforeAll(async () => {
+    // jsdom replaces the global DOMException, but Node's WebCrypto throws its
+    // own, so the reference's `instanceof DOMException` miss check (a wrong
+    // trial key) would fail here though not in a browser. Restore Node's.
+    const nodeDomException = await crypto.subtle
+        .decrypt(
+            { name: "AES-GCM", iv: new Uint8Array(12) },
+            await crypto.subtle.importKey("raw", new Uint8Array(16), "AES-GCM", false, ["decrypt"]),
+            new Uint8Array(16),
+        )
+        .then(() => DOMException, (err: Error) => err.constructor);
+    vi.stubGlobal("DOMException", nodeDomException);
+
     [signer, opening] = await Promise.all([ecdsaPair(), ecdhPair()]);
     publisher = await createDcaPublisher({
         origin: ORIGIN,
@@ -218,6 +230,20 @@ describe("v1 unlock errors reach the caller", () => {
         expect(outcome).toBe(refusal);
     });
 
+    it("rejects with the unlockFn error, not the grant's, when the grant request fails too", async () => {
+        const root = await setupArticle("article-1", [premiumBody]);
+        const refusal = Object.assign(new Error("DCA unlock failed: 401"), { status: 401 });
+        const unlockFn = vi.fn().mockRejectedValue(refusal);
+        const shareFetch = vi.fn().mockRejectedValue(new TypeError("Failed to fetch"));
+
+        const outcome = await client({ unlockFn, shareFetch, wrapKeyCache: false })
+            .processPage({ root, shareToken: "a.b.c" })
+            .then(() => null, (err: unknown) => err);
+
+        expect(shareFetch).toHaveBeenCalledTimes(1);
+        expect(outcome).toBe(refusal);
+    });
+
     it("rejects with an HTTP error from the default fetch", async () => {
         const root = await setupArticle("article-1", [premiumBody]);
         const fetch = vi.fn(async () => new Response("{}", { status: 403, statusText: "Forbidden" }));
@@ -265,6 +291,42 @@ describe("v1 key retention", () => {
         expect(unlockFn).toHaveBeenCalledTimes(1);
         expect(Object.keys(localStorage).length).toBeGreaterThan(0);
     });
+
+    it("keeps period keys in memory, not localStorage, with a custom wrapKeyCache", async () => {
+        const unlockFn = issuerUnlockFn({ accessGroups: ["premium"] });
+        const wrapKeyCache = { get: vi.fn(async () => null), set: vi.fn(async () => undefined) };
+        const reader = client({ unlockFn, wrapKeyCache });
+
+        let root = await setupArticle("article-1", [premiumBody]);
+        expect(await reader.processPage({ root, shareToken: null })).toEqual({ bodytext: BODY });
+        root = await setupArticle("article-2", [premiumSidebar]);
+        expect(await reader.processPage({ root, shareToken: null })).toEqual({ sidebar: SIDEBAR });
+
+        expect(unlockFn).toHaveBeenCalledTimes(1);
+        expect(Object.keys(localStorage)).toEqual([]);
+        expect(wrapKeyCache.set).not.toHaveBeenCalled();
+    });
+
+    it("asks the issuer again when a held period key no longer opens the page", async () => {
+        const unlockFn = issuerUnlockFn({ accessGroups: ["premium"] });
+        let root = await setupArticle("article-1", [premiumBody]);
+        await client({ unlockFn }).processPage({ root, shareToken: null });
+
+        // Same site, same group and period, rotated periodKeySecret: the held key is stale.
+        const rotated = await createDcaPublisher({
+            origin: ORIGIN,
+            signingKeyPem: signer.privateKeyPem,
+            signingKid: KID,
+            periodKeySecret: btoa(String.fromCharCode(...new Uint8Array(32).fill(0x07))),
+            issuers: [{ issuerName: ISSUER, keyId: KEY_ID, publicKeyPem: opening.publicKeyPem }],
+        });
+        const { markup } = await rotated.render({ resourceId: "article-2", data: {}, items: [premiumSidebar] });
+        document.body.innerHTML = `<article publisher-content-id="article-2">${markup}</article>`;
+        root = document.querySelector("article")!;
+
+        expect(await client({ unlockFn }).processPage({ root, shareToken: null })).toEqual({ sidebar: SIDEBAR });
+        expect(unlockFn).toHaveBeenCalledTimes(2);
+    });
 });
 
 describe("v1 request body", () => {
@@ -288,6 +350,21 @@ describe("v1 request body", () => {
         });
         expect(typeof body.resourceJWT).toBe("string");
         expect(body.sealed.periodKeys.length).toBeGreaterThan(0);
+    });
+
+    it("lets additionalBody override request members, as under 0.10", async () => {
+        const root = await setupArticle("article-1", [premiumBody]);
+        const unlockFn = vi.fn().mockRejectedValue(new Error("stop"));
+
+        await expect(
+            client({ unlockFn, wrapKeyCache: false }).processPage({
+                root,
+                shareToken: null,
+                additionalBody: { resourceJWT: "host-supplied" },
+            }),
+        ).rejects.toThrow("stop");
+
+        expect(unlockFn.mock.calls[0]![1]).toMatchObject({ resourceJWT: "host-supplied" });
     });
 
     it("clientBound offers an ECDH P-256 public key and no private member", async () => {
