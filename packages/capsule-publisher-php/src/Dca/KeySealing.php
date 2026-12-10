@@ -92,7 +92,7 @@ final class KeySealing
      */
     private static function sealEcdh(string $keyBytes, OpenSSLAsymmetricKey $issuerKey, string $bind, ?OpenSSLAsymmetricKey $ephemeral): string
     {
-        $ephemeral ??= EcdhP256::generateEphemeral()['privateKey'];
+        $ephemeral ??= EcdhP256::generateEphemeral();
         $sharedX = EcdhP256::deriveSharedSecret($ephemeral, $issuerKey);
         $sealed = Aes::gcmEncrypt($keyBytes, $sharedX, str_repeat("\x00", Aes::NONCE_BYTES), $bind, 32);
         return EcdhP256::rawFromKey($ephemeral) . $sealed;

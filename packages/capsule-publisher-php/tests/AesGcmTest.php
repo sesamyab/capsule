@@ -6,7 +6,7 @@ namespace Sesamy\Capsule\Publisher\Tests;
 
 use PHPUnit\Framework\TestCase;
 use Sesamy\Capsule\Publisher\Crypto\Aes;
-use Sesamy\Capsule\Publisher\Exceptions\PublisherException;
+use Sesamy\Capsule\Publisher\Tests\Helpers\Spec;
 
 final class AesGcmTest extends TestCase
 {
@@ -19,7 +19,7 @@ final class AesGcmTest extends TestCase
         $ciphertext = Aes::gcmEncrypt($plaintext, $key, $iv);
         self::assertSame(strlen($plaintext) + 16, strlen($ciphertext), 'tag should be appended');
 
-        $decrypted = Aes::gcmDecrypt($ciphertext, $key, $iv);
+        $decrypted = Spec::aesGcmDecrypt($key, $iv, $ciphertext);
         self::assertSame($plaintext, $decrypted);
         self::assertSame(
             openssl_encrypt($plaintext, 'aes-128-gcm', $key, OPENSSL_RAW_DATA, $iv, $tag) . $tag,
@@ -36,7 +36,7 @@ final class AesGcmTest extends TestCase
         $plaintext = '<p>Premium body…</p>';
 
         $ciphertext = Aes::gcmEncrypt($plaintext, $key, $iv, $aad, 32);
-        $decrypted = Aes::gcmDecrypt($ciphertext, $key, $iv, $aad, 32);
+        $decrypted = Spec::aesGcmDecrypt($key, $iv, $ciphertext, $aad);
         self::assertSame($plaintext, $decrypted);
     }
 
@@ -46,8 +46,8 @@ final class AesGcmTest extends TestCase
         $iv = random_bytes(12);
         $ciphertext = Aes::gcmEncrypt('hi', $key, $iv, 'expected-aad', 32);
 
-        $this->expectException(PublisherException::class);
-        Aes::gcmDecrypt($ciphertext, $key, $iv, 'tampered-aad', 32);
+        $this->expectException(\RuntimeException::class);
+        Spec::aesGcmDecrypt($key, $iv, $ciphertext, 'tampered-aad');
     }
 
     public function testRejectsInvalidKeyLength(): void

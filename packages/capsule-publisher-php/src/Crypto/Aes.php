@@ -7,7 +7,8 @@ namespace Sesamy\Capsule\Publisher\Crypto;
 use Sesamy\Capsule\Publisher\Exceptions\PublisherException;
 
 /**
- * AES-GCM with a 12-byte nonce and a 16-byte tag appended to the ciphertext.
+ * AES-GCM encryption with a 12-byte nonce and a 16-byte tag appended to the
+ * ciphertext.
  * The caller states the key width: 16 bytes for AES-128, 32 for AES-256.
  */
 final class Aes
@@ -24,21 +25,6 @@ final class Aes
             throw new PublisherException('AES-GCM encryption failed: ' . self::lastOpensslError());
         }
         return $ciphertext . $tag;
-    }
-
-    public static function gcmDecrypt(string $ciphertextWithTag, string $key, string $nonce, string $aad = '', int $keyBytes = 16): string
-    {
-        $cipher = self::cipher($key, $nonce, $keyBytes);
-        if (strlen($ciphertextWithTag) < self::TAG_BYTES) {
-            throw new \InvalidArgumentException('ciphertext shorter than GCM tag');
-        }
-        $tag = substr($ciphertextWithTag, -self::TAG_BYTES);
-        $body = substr($ciphertextWithTag, 0, -self::TAG_BYTES);
-        $plaintext = openssl_decrypt($body, $cipher, $key, OPENSSL_RAW_DATA, $nonce, $tag, $aad);
-        if ($plaintext === false) {
-            throw new PublisherException('AES-GCM decryption failed: ' . self::lastOpensslError());
-        }
-        return $plaintext;
     }
 
     private static function cipher(string $key, string $nonce, int $keyBytes): string

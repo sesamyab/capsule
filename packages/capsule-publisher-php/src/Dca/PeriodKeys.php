@@ -40,13 +40,11 @@ final class PeriodKeys
     private readonly int $windowMinutes;
     private readonly int $positionsPerWindow;
 
+    /**
+     * @param string $keyDerivationSecret exactly SECRET_BYTES bytes, checked by the caller
+     */
     public function __construct(private readonly string $keyDerivationSecret, private readonly int $periodMinutes)
     {
-        if (strlen($keyDerivationSecret) !== self::SECRET_BYTES) {
-            throw new PublisherException(
-                'a period-family generation holds exactly ' . self::SECRET_BYTES . ' key-derivation-secret bytes',
-            );
-        }
         // §7.2: chainsPerDay divides 1440, periodMinutes divides the window, N <= 288 (§22.1).
         $this->windowMinutes = intdiv(1440, self::CHAINS_PER_DAY);
         if ($periodMinutes <= 0 || $this->windowMinutes % $periodMinutes !== 0) {

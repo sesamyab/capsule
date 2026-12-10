@@ -6,7 +6,6 @@ namespace Sesamy\Capsule\Publisher\Tests;
 
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
-use Sesamy\Capsule\Publisher\Crypto\Aes;
 use Sesamy\Capsule\Publisher\Crypto\EcdhP256;
 use Sesamy\Capsule\Publisher\Crypto\Encoding;
 use Sesamy\Capsule\Publisher\Dca\Bind;
@@ -154,13 +153,13 @@ final class UpstreamVectorsTest extends TestCase
         $blob = Spec::fromB64u($vector['expected']['blob']);
         $shared = EcdhP256::deriveSharedSecret(
             Spec::ecPrivateJwkToKey($vector['input']['recipientPrivateKeyJwk']),
-            EcdhP256::importPublicKeyRaw(substr($blob, 0, 65)),
+            Spec::rawPointToPublicKey(substr($blob, 0, 65)),
         );
         self::assertSame(32, strlen($shared));
         if ($name === 'open-ecdh-p256-leading-zero') {
             self::assertSame("\x00", $shared[0]);
         }
-        $opened = Aes::gcmDecrypt(substr($blob, 65), $shared, str_repeat("\x00", 12), $bind, 32);
+        $opened = Spec::aesGcmDecrypt($shared, str_repeat("\x00", 12), substr($blob, 65), $bind);
         self::assertSame($vector['input']['contentKeyBase64url'], Encoding::toBase64Url($opened));
     }
 

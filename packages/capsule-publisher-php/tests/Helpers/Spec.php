@@ -230,15 +230,14 @@ final class Spec
         if (strlen($signature) !== 64) {
             return false;
         }
-        $int = static function (string $bytes): string {
-            $bytes = ltrim($bytes, "\x00");
-            if ($bytes === '' || (ord($bytes[0]) & 0x80) !== 0) {
-                $bytes = "\x00" . $bytes;
-            }
-            return "\x02" . chr(strlen($bytes)) . $bytes;
-        };
-        $body = $int(substr($signature, 0, 32)) . $int(substr($signature, 32));
-        return openssl_verify($signingInput, "\x30" . chr(strlen($body)) . $body, $publicKeyPem, OPENSSL_ALGO_SHA256) === 1;
+        return openssl_verify($signingInput, self::p1363ToDer($signature), $publicKeyPem, OPENSSL_ALGO_SHA256) === 1;
+    }
+
+    /** The DER form openssl_verify takes, of a 64-byte r || s signature. */
+    public static function p1363ToDer(string $signature): string
+    {
+        $body = self::derInteger(substr($signature, 0, 32)) . self::derInteger(substr($signature, 32));
+        return "\x30" . self::derLength(strlen($body)) . $body;
     }
 
     /** A random source that answers each draw with the next bytes of the stream. */

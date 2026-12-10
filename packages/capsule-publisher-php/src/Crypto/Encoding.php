@@ -24,18 +24,4 @@ final class Encoding
         }
         return $decoded;
     }
-
-    public static function toHex(string $bytes): string
-    {
-        return bin2hex($bytes);
-    }
-
-    public static function fromHex(string $hex): string
-    {
-        $bytes = @hex2bin($hex);
-        if ($bytes === false) {
-            throw new \InvalidArgumentException('Invalid hex input');
-        }
-        return $bytes;
-    }
 }

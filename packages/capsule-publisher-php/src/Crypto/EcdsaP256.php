@@ -11,7 +11,7 @@ use Sesamy\Capsule\Publisher\Exceptions\PublisherException;
  *
  * openssl_sign() emits DER-encoded ECDSA signatures. JWT/ES256 requires the
  * fixed 64-byte IEEE P1363 form (r || s, each 32 bytes, big-endian, zero-padded).
- * This class converts between the two so the produced JWT round-trips with
+ * This class converts DER to P1363 so the produced JWT verifies under
  * any standards-compliant ES256 verifier (including WebCrypto).
  */
 final class EcdsaP256
@@ -21,13 +21,8 @@ final class EcdsaP256
     /**
      * Sign $data and return a 64-byte IEEE P1363 signature.
      */
-    public static function sign(string $data, \OpenSSLAsymmetricKey|string $privateKey): string
+    public static function sign(string $data, \OpenSSLAsymmetricKey $key): string
     {
-        $key = is_string($privateKey) ? openssl_pkey_get_private($privateKey) : $privateKey;
-        if ($key === false) {
-            throw new \InvalidArgumentException('Invalid ECDSA private key PEM');
-        }
-
         $details = openssl_pkey_get_details($key);
         if ($details === false || ($details['type'] ?? null) !== OPENSSL_KEYTYPE_EC) {
             throw new \InvalidArgumentException('Key is not EC');
@@ -62,25 +57,6 @@ final class EcdsaP256
         return self::leftPad($r, self::COORD_LEN) . self::leftPad($s, self::COORD_LEN);
     }
 
-    /**
-     * Convert a 64-byte IEEE P1363 signature back into DER.
-     * Provided for tests / verification against fixtures from other languages.
-     */
-    public static function p1363ToDer(string $sig): string
-    {
-        if (strlen($sig) !== 2 * self::COORD_LEN) {
-            throw new \InvalidArgumentException('P1363 signature must be 64 bytes');
-        }
-        $r = substr($sig, 0, self::COORD_LEN);
-        $s = substr($sig, self::COORD_LEN);
-
-        $rDer = self::encodeDerInteger($r);
-        $sDer = self::encodeDerInteger($s);
-        $body = $rDer . $sDer;
-
-        return "\x30" . self::encodeLength(strlen($body)) . $body;
-    }
-
     private static function readDerInteger(string $der, int &$offset): string
     {
         if (self::readByte($der, $offset) !== 0x02) {
@@ -101,20 +77,6 @@ final class EcdsaP256
             throw new \InvalidArgumentException('DER INTEGER longer than 32 bytes for P-256');
         }
         return $bytes;
-    }
-
-    private static function encodeDerInteger(string $coord): string
-    {
-        // Strip leading zero bytes...
-        $value = ltrim($coord, "\x00");
-        if ($value === '') {
-            $value = "\x00";
-        }
-        // ...then prepend a single 0x00 if the high bit would otherwise mark it negative.
-        if ((ord($value[0]) & 0x80) !== 0) {
-            $value = "\x00" . $value;
-        }
-        return "\x02" . self::encodeLength(strlen($value)) . $value;
     }
 
     private static function readByte(string $buf, int &$offset): int
@@ -140,19 +102,6 @@ final class EcdsaP256
             $len = ($len << 8) | self::readByte($buf, $offset);
         }
         return $len;
-    }
-
-    private static function encodeLength(int $len): string
-    {
-        if ($len < 0x80) {
-            return chr($len);
-        }
-        $out = '';
-        while ($len > 0) {
-            $out = chr($len & 0xFF) . $out;
-            $len >>= 8;
-        }
-        return chr(0x80 | strlen($out)) . $out;
     }
 
     private static function leftPad(string $bytes, int $length): string
