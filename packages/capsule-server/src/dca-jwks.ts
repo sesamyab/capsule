@@ -29,7 +29,8 @@ import {
     type WebCryptoKey,
 } from "./web-crypto";
 
-import type { DcaWrapAlgorithm } from "./dca-wrap";
+/** The wrap algorithm of an issuer key resolved from a JWKS. */
+export type DcaWrapAlgorithm = "ECDH-P256" | "RSA-OAEP";
 
 export interface Jwk {
     kty: string;

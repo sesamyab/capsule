@@ -4,8 +4,7 @@ import {
     generateEcdsaP256KeyPair,
     generateEcdhP256KeyPair,
     exportP256KeyPairPem,
-    generateAesKeyBytes,
-    toBase64,
+    toBase64Url,
 } from "./index";
 
 type Format = "text" | "json";
@@ -19,10 +18,10 @@ interface ParsedArgs {
 const USAGE = `Usage: capsule-server <command> [--json]
 
 Commands:
-  generate-publisher-keys   ECDSA P-256 keypair for publisher JWT signing (PEM)
-  generate-issuer-keys      ECDH P-256 keypair for issuer key wrapping (PEM + JWK)
-  generate-period-secret    32 random bytes base64-encoded (rotation secret)
-  generate-all              Publisher keys + period secret, formatted for .env
+  generate-publisher-keys   ES256 (ECDSA P-256) signing keypair (PEM) and a signing kid
+  generate-issuer-keys      ECDH P-256 issuer keypair (PEM) and a keyId
+  generate-period-secret    periodKeySecret: 32 random bytes, base64url
+  generate-all              Publisher keys, kid and period secret, formatted for .env
 
 Flags:
   --json    Emit machine-readable JSON instead of human-readable text
@@ -45,6 +44,15 @@ function parseArgs(argv: string[]): ParsedArgs {
     return { subcommand, format, help };
 }
 
+/** A key id naming the day the key was made, e.g. "sign-2026-12-10". */
+function keyId(prefix: string): string {
+    return `${prefix}-${new Date().toISOString().slice(0, 10)}`;
+}
+
+function periodKeySecret(): string {
+    return toBase64Url(globalThis.crypto.getRandomValues(new Uint8Array(32)));
+}
+
 function isTTY(): boolean {
     return Boolean(process.stdout.isTTY);
 }
@@ -59,50 +67,47 @@ async function cmdPublisherKeys(format: Format): Promise<void> {
         pair.privateKey,
         pair.publicKey,
     );
+    const signingKid = keyId("sign");
     if (format === "json") {
-        process.stdout.write(JSON.stringify({ privateKeyPem, publicKeyPem }) + "\n");
+        process.stdout.write(JSON.stringify({ privateKeyPem, publicKeyPem, signingKid }) + "\n");
         return;
     }
-    writeComment("Publisher ECDSA P-256 private key (keep secret)");
+    writeComment("Publisher ES256 private key: signingKeyPem (keep secret)");
     process.stdout.write(privateKeyPem + "\n");
-    writeComment("Publisher ECDSA P-256 public key (share with issuers)");
+    writeComment("Publisher ES256 public key (register with each issuer under the kid)");
     process.stdout.write(publicKeyPem + "\n");
+    writeComment("signingKid");
+    process.stdout.write(signingKid + "\n");
 }
 
 async function cmdIssuerKeys(format: Format): Promise<void> {
     const pair = await generateEcdhP256KeyPair();
-    const { privateKeyPem } = await exportP256KeyPairPem(pair.privateKey, pair.publicKey);
-    const rawJwk = (await globalThis.crypto.subtle.exportKey("jwk", pair.publicKey)) as Record<
-        string,
-        unknown
-    >;
-    const publicKeyJwk = {
-        kty: rawJwk.kty,
-        crv: rawJwk.crv,
-        x: rawJwk.x,
-        y: rawJwk.y,
-        kid: `enc-${Date.now()}`,
-        use: "enc",
-        alg: "ECDH-ES",
-    };
-
+    const { privateKeyPem, publicKeyPem } = await exportP256KeyPairPem(
+        pair.privateKey,
+        pair.publicKey,
+    );
+    const issuerKeyId = keyId("enc");
     if (format === "json") {
-        process.stdout.write(JSON.stringify({ privateKeyPem, publicKeyJwk }) + "\n");
+        process.stdout.write(
+            JSON.stringify({ privateKeyPem, publicKeyPem, keyId: issuerKeyId }) + "\n",
+        );
         return;
     }
-    writeComment("Issuer ECDH P-256 private key (keep secret)");
+    writeComment("Issuer ECDH P-256 private key (keep secret, issuer only)");
     process.stdout.write(privateKeyPem + "\n");
-    writeComment("Issuer ECDH P-256 public key JWK (serve from .well-known/dca-issuers.json)");
-    process.stdout.write(JSON.stringify(publicKeyJwk, null, 2) + "\n");
+    writeComment("Issuer ECDH P-256 public key: the publisher's issuers[].publicKeyPem");
+    process.stdout.write(publicKeyPem + "\n");
+    writeComment("keyId: the publisher's issuers[].keyId");
+    process.stdout.write(issuerKeyId + "\n");
 }
 
 async function cmdPeriodSecret(format: Format): Promise<void> {
-    const secret = toBase64(generateAesKeyBytes());
+    const secret = periodKeySecret();
     if (format === "json") {
-        process.stdout.write(JSON.stringify({ periodSecret: secret }) + "\n");
+        process.stdout.write(JSON.stringify({ periodKeySecret: secret }) + "\n");
         return;
     }
-    writeComment("Period/rotation secret (32 random bytes, base64 — publisher-only, keep secret)");
+    writeComment("periodKeySecret (32 random bytes, base64url; publisher only, same on every node)");
     process.stdout.write(secret + "\n");
 }
 
@@ -112,14 +117,16 @@ async function cmdAll(format: Format): Promise<void> {
         pair.privateKey,
         pair.publicKey,
     );
-    const periodSecret = toBase64(generateAesKeyBytes());
+    const signingKid = keyId("sign");
+    const secret = periodKeySecret();
 
     if (format === "json") {
         process.stdout.write(
             JSON.stringify({
                 publisherSigningKeyPem: privateKeyPem,
                 publisherPublicKeyPem: publicKeyPem,
-                periodSecret,
+                signingKid,
+                periodKeySecret: secret,
             }) + "\n",
         );
         return;
@@ -127,7 +134,8 @@ async function cmdAll(format: Format): Promise<void> {
     writeComment("Paste into .env / .env.local");
     process.stdout.write(`PUBLISHER_SIGNING_KEY="${privateKeyPem}"\n`);
     process.stdout.write(`PUBLISHER_PUBLIC_KEY="${publicKeyPem}"\n`);
-    process.stdout.write(`PERIOD_SECRET="${periodSecret}"\n`);
+    process.stdout.write(`PUBLISHER_SIGNING_KID="${signingKid}"\n`);
+    process.stdout.write(`PERIOD_KEY_SECRET="${secret}"\n`);
 }
 
 async function main(): Promise<void> {

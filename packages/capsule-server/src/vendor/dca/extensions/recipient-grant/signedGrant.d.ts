@@ -26,3 +26,45 @@ export function mintSignedRecipientGrant<Request = unknown>(input: {
   authorize: (request: Request) => unknown;
   signer: RecipientGrantSigner;
 }): Promise<string>;
+
+/** One onboarded grant verification key, as the issuer's trusted configuration holds it. */
+export interface RecipientGrantKeyEntry {
+  key: CryptoKey;
+  alg: 'ES256' | 'HS256';
+  purpose: 'recipient-unlock';
+  publisher: string;
+  publisherRegistrationId: string;
+  issuer: string;
+  contentNames?: string[];
+  maxLifetimeSeconds: number;
+  retired?: boolean;
+}
+
+/** The grant-store record a verified grant answers. */
+export interface VerifiedRecipientGrant {
+  purpose: 'recipient-unlock';
+  issuerId: string;
+  publisherRegistrationId: string;
+  resourceId: string;
+  contentNames: string[];
+  notBeforeMs: number;
+  expiresAtMs: number;
+  revoked: false;
+}
+
+/**
+ * Verify a grant under trusted issuer-local onboarding, keyed by publisher
+ * then header kid. Answers null for any token that does not verify.
+ */
+export function verifySignedRecipientGrant(
+  token: string,
+  config: {
+    keys: Record<string, Record<string, RecipientGrantKeyEntry>>;
+    issuerId: string;
+    audience?: string;
+    requireAudience?: boolean;
+    now?: () => number;
+    revoked?: (jti: string, entry: RecipientGrantKeyEntry) => Promise<boolean> | boolean;
+  },
+  options?: { nowMs?: number }
+): Promise<VerifiedRecipientGrant | null>;

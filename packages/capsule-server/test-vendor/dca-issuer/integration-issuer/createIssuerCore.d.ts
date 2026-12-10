@@ -92,6 +92,8 @@ export interface IssuerEntryConfig {
   operatingIssuerNames: string[];
   accessPolicy: AccessPolicy<any, any, any>;
   errorDetail?: 'code' | 'uniform';
+  /** Select period-key request processing (`sealed.periodKeys`); off when left out. */
+  periodKeyInput?: boolean;
   limits?: { maxBodyBytes?: number; maxEntries?: number; maxEntriesPerGroup?: number };
 }
 

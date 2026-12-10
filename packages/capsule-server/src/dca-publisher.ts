@@ -1,430 +1,341 @@
 /**
- * DCA Publisher — encrypts content items and produces DCA-compliant output.
+ * DCA v1 publisher.
  *
- * The publisher:
- *   1. Generates per-content-item contentKeys and IVs
- *   2. Encrypts content with AES-256-GCM + AAD
- *   3. Derives wrapKeys and wraps contentKeys with them (per rotation version)
- *   4. Wraps contentKeys and wrapKeys for each issuer's public key
- *   5. Signs resourceJWT (ES256)
- *   6. Assembles the manifest JSON and HTML script tag
+ * A thin adapter over the vendored DCA reference publisher (src/vendor/dca/).
+ * It imports the configured keys, builds the reference publisher once, and
+ * maps render inputs and outputs. Every protocol rule (sealing, signing,
+ * envelopes, markup) is the reference's.
+ *
+ * Period keys come from the canonical chain-key construction over
+ * `periodKeySecret`, so every node holding the same secret and period length
+ * derives the same period key for an (accessGroup, period). The publisher
+ * hands issuers period keys only: it never emits chain keys or
+ * `periodGeometry`, so an issuer with no extensions opens the output.
  */
 
 import {
-    generateAesKeyBytes,
-    generateIv,
-    getRandomBytes,
-    toBase64Url,
-    toHex,
-    fromBase64,
-    encodeUtf8,
+    createPublisher,
+    type DcaData,
+    type IssuerConfig,
+    type PeriodKeySupply,
+    type PublishItem,
+} from "./vendor/dca/integration-publisher/createPublisher.js";
+import { writeMarkupDelivery } from "./vendor/dca/adapter-publisher/writeMarkupDelivery.js";
+import { periodFamilyGeneration } from "./vendor/dca/extensions/chain-keys/core-shared--publisher-issuer/periodFamilyGeneration.js";
+import { periodKeySupplyFor } from "./vendor/dca/extensions/chain-keys/core-publisher/periodKeySupplyFor.js";
+import { mintSignedRecipientGrant } from "./vendor/dca/extensions/recipient-grant/signedGrant.js";
+import {
+    fromBase64Url,
+    importEcdhP256PublicKey,
     importEcdsaP256PrivateKey,
+    importRsaPublicKey,
+    parsePem,
     type WebCryptoKey,
 } from "./web-crypto";
 
-import { encryptContent } from "./encryption";
+export type { DcaData };
 
-import { aesGcmEncrypt } from "./web-crypto";
+/** The envelope algorithm an issuer's opening key uses. */
+export type DcaIssuerAlgorithm = "ecdh-p256" | "rsa-oaep";
 
-import { generateRenderId, getCurrentRotationVersions, deriveWrapKey } from "./dca-rotation";
-
-import { wrap, importIssuerPublicKey } from "./dca-wrap";
-
-import { getActiveIssuerKeys, type DcaJwksOptions, type ResolvedIssuerKey } from "./dca-jwks";
-
-import { createResourceJwt, createJwt } from "./dca-jwt";
-
-import type {
-    DcaManifest,
-    DcaResource,
-    DcaContentEntry,
-    DcaWrappedContentKeyEntry,
-    DcaIssuerEntry,
-    DcaIssuerKey,
-    DcaWrappedIssuerWrapKey,
-    DcaPublisherConfig,
-    DcaIssuerConfig,
-    DcaRenderOptions,
-    DcaRenderResult,
-    DcaJsonApiResponse,
-    DcaShareLinkTokenPayload,
-    DcaShareLinkOptions,
-} from "./dca-types";
-
-async function resolveIssuerPublicKeys(
-    issuerConfig: DcaIssuerConfig,
-    jwksOptions: DcaJwksOptions,
-): Promise<ResolvedIssuerKey[]> {
-    const hasPem = typeof issuerConfig.publicKeyPem === "string" && issuerConfig.publicKeyPem !== "";
-    const hasJwks = typeof issuerConfig.jwksUri === "string" && issuerConfig.jwksUri !== "";
-
-    if (hasPem && hasJwks) {
-        throw new Error(
-            `Issuer "${issuerConfig.issuerName}": publicKeyPem and jwksUri are mutually exclusive`,
-        );
-    }
-    if (!hasPem && !hasJwks) {
-        throw new Error(
-            `Issuer "${issuerConfig.issuerName}": must provide publicKeyPem or jwksUri`,
-        );
-    }
-
-    if (hasJwks) {
-        return getActiveIssuerKeys(issuerConfig.jwksUri!, jwksOptions);
-    }
-
-    if (!issuerConfig.keyId) {
-        throw new Error(
-            `Issuer "${issuerConfig.issuerName}": keyId is required when publicKeyPem is used`,
-        );
-    }
-
-    const { key, algorithm } = await importIssuerPublicKey(
-        issuerConfig.publicKeyPem!,
-        issuerConfig.algorithm,
-    );
-    return [{ kid: issuerConfig.keyId, key, algorithm }];
+/** One issuer this publisher seals keys for. Exchanged out of band. */
+export interface DcaIssuerConfig {
+    /** The issuer's name, as the issuer operates under it (e.g. "sesamy"). */
+    issuerName: string;
+    /** The id of the issuer's opening key; travels as the issuer block's `keyId`. */
+    keyId: string;
+    /** The issuer's public key, SPKI PEM: ECDH P-256 or RSA (2048 bits or more). */
+    publicKeyPem: string;
+    /** Inferred from the PEM when omitted. */
+    algorithm?: DcaIssuerAlgorithm;
 }
 
-// ============================================================================
-// Publisher factory
-// ============================================================================
+export interface DcaPublisherConfig {
+    /** Canonical https origin of the publisher site, e.g. "https://www.acme-news.example". */
+    origin: string;
+    /** ES256 (ECDSA P-256) private key, PKCS8 PEM. Signs resourceJWTs and share grants. */
+    signingKeyPem: string;
+    /** The `kid` header of every resourceJWT and share grant. */
+    signingKid: string;
+    /**
+     * 32 random bytes, base64 or base64url. Publisher-only: period keys are
+     * derived from it. Required when any item names accessGroups. Must be the
+     * same on every node that renders for this site.
+     */
+    periodKeySecret?: string;
+    /** Period length in minutes; divides 1440, at least 5. Default 60. Same on every node. */
+    periodMinutes?: number;
+    /** Every issuer gets every item's content key and every access group's period keys. */
+    issuers: DcaIssuerConfig[];
+    /** Test-only: a fixed clock to reproduce vectors. Production uses the real clock. */
+    clock?: { now(): Date };
+    /** Test-only: a fixed byte stream to reproduce vectors. Production uses crypto.getRandomValues. */
+    random?: { bytes(n: number): Uint8Array };
+}
+
+export interface DcaRenderItem {
+    /** The item's contentName. */
+    name: string;
+    value: string | Uint8Array;
+    /** Default "text/html". */
+    contentType?: string;
+    /** Groups whose period keys also wrap this item's content key. */
+    accessGroups?: string[];
+}
 
 /**
- * Create a DCA publisher instance.
- *
- * @example
- * ```typescript
- * const publisher = createDcaPublisher({
- *   domain: "www.news-site.com",
- *   signingKeyPem: process.env.PUBLISHER_ES256_PRIVATE_KEY!,
- *   rotationSecret: process.env.ROTATION_SECRET!,
- * });
- *
- * const result = await publisher.render({
- *   resourceId: "article-123",
- *   contentItems: [
- *     { contentName: "bodytext", content: "<p>Premium article body...</p>" },
- *   ],
- *   issuers: [
- *     {
- *       issuerName: "sesamy",
- *       publicKeyPem: process.env.SESAMY_ECDH_PUBLIC_KEY!,
- *       keyId: "2025-10",
- *       unlockUrl: "https://api.sesamy.com/unlock",
- *       contentNames: ["bodytext"],
- *     },
- *   ],
- * });
- * ```
+ * Publisher-signed resource data. Passed through unchanged. Sesamy's issuer
+ * reads these members.
  */
-export function createDcaPublisher(config: DcaPublisherConfig) {
-    const rotationSecret = typeof config.rotationSecret === "string"
-        ? fromBase64(config.rotationSecret)
-        : config.rotationSecret;
-
-    const rotationIntervalHours = config.rotationIntervalHours ?? 1;
-
-    const jwksOptions: DcaJwksOptions = {
-        ...(config.jwksCache !== undefined ? { cache: config.jwksCache } : {}),
-        ...(config.jwksStaleWindowSeconds !== undefined
-            ? { staleWindowSeconds: config.jwksStaleWindowSeconds }
-            : {}),
-    };
-
-    let signingKeyPromise: Promise<WebCryptoKey> | null = null;
-
-    function getSigningKey(): Promise<WebCryptoKey> {
-        if (!signingKeyPromise) {
-            signingKeyPromise = importEcdsaP256PrivateKey(config.signingKeyPem);
-        }
-        return signingKeyPromise;
-    }
-
-    return {
-        render: (options: DcaRenderOptions) =>
-            render(
-                config.domain,
-                rotationSecret,
-                rotationIntervalHours,
-                getSigningKey,
-                config.signingKeyId,
-                jwksOptions,
-                options,
-            ),
-
-        /**
-         * Create a share link token — a publisher-signed JWT that grants
-         * pre-authenticated access to specific content via a URL.
-         *
-         * DCA-compatible: the rotationSecret never leaves the publisher.
-         * The token is purely an authorization grant. Key material flows
-         * through the normal DCA wrap/unwrap channel — the issuer receives
-         * wrapped keys from the client and unwraps them as usual.
-         *
-         * @example
-         * ```typescript
-         * const token = await publisher.createShareLinkToken({
-         *   resourceId: "article-123",
-         *   contentNames: ["bodytext"],
-         *   expiresIn: 7 * 24 * 3600, // 7 days
-         * });
-         *
-         * const shareUrl = `https://example.com/article/123?share=${token}`;
-         * ```
-         */
-        createShareLinkToken: async (options: DcaShareLinkOptions): Promise<string> => {
-            const now = Math.floor(Date.now() / 1000);
-
-            if (!options.contentNames?.length && !options.scopes?.length) {
-                throw new Error("createShareLinkToken requires contentNames or scopes");
-            }
-            if (options.contentNames?.length && options.scopes?.length) {
-                throw new Error("createShareLinkToken: contentNames and scopes are mutually exclusive");
-            }
-
-            const payload: DcaShareLinkTokenPayload = {
-                type: "dca-share",
-                domain: config.domain,
-                resourceId: options.resourceId,
-                contentNames: options.contentNames ?? [],
-                iat: now,
-                exp: now + (options.expiresIn ?? 7 * 24 * 3600),
-                ...(options.maxUses !== undefined ? { maxUses: options.maxUses } : {}),
-                jti: options.jti ?? toHex(getRandomBytes(16)),
-                ...(options.data !== undefined ? { data: options.data } : {}),
-                ...(options.scopes !== undefined ? { scopes: options.scopes } : {}),
-            };
-
-            const signingKey = await getSigningKey();
-            return createJwt(
-                payload,
-                signingKey,
-                config.signingKeyId ? { kid: config.signingKeyId } : undefined,
-            );
-        },
-    };
+export interface DcaResourceData {
+    /** Passes (e.g. "sid:acme-plus-monthly") that open the article. */
+    entitlementScopes?: string[];
+    /** The paywall that applies when the reader has no entitlement. */
+    paywallUrl?: string;
+    /** The canonical article URL. */
+    resourceUrl?: string;
+    [member: string]: unknown;
 }
 
-// ============================================================================
-// Core render logic
-// ============================================================================
+export interface DcaRenderInput {
+    resourceId: string;
+    /** A plain JSON object, signed into the resourceJWT as `data`. */
+    data: DcaResourceData;
+    items: DcaRenderItem[];
+}
 
-async function render(
-    domain: string,
-    rotationSecret: Uint8Array,
-    rotationIntervalHours: number,
-    getSigningKey: () => Promise<WebCryptoKey>,
-    signingKeyId: string | undefined,
-    jwksOptions: DcaJwksOptions,
-    options: DcaRenderOptions,
-): Promise<DcaRenderResult> {
-    const { resourceId, contentItems, issuers, resourceData } = options;
+export interface DcaRenderOutput {
+    dcaData: DcaData;
+    /** base64url ciphertext per contentName. */
+    sealedContent: Record<string, string>;
+    /** The `dca-data` and `dca-sealed-content` script carriers, ready to embed. */
+    markup: string;
+}
 
-    // 1. Generate renderId
-    const renderId = generateRenderId();
+export interface DcaShareGrantInput {
+    resourceId: string;
+    /** 1 to 64 distinct contentNames the grant opens. */
+    contentNames: string[];
+    /** Lifetime in seconds from now. Give this or `expiresAt`. */
+    expiresInSeconds?: number;
+    /** Expiry instant. Give this or `expiresInSeconds`. */
+    expiresAt?: Date;
+    /** The grant is not valid before this instant (`nbf`). */
+    notBefore?: Date;
+    /** The issuing authority namespace (`iss`); must match the issuer's onboarding. */
+    issuingAuthority?: string;
+    /** The logical relying application(s) (`aud`). */
+    audience?: string | string[];
+}
 
-    // 2. Get current + next rotation kids
-    const rotation = getCurrentRotationVersions(rotationIntervalHours);
+export interface DcaPublisher {
+    render(input: DcaRenderInput): Promise<DcaRenderOutput>;
+    /**
+     * Mint a `dca-share+jwt` recipient grant. The caller must already have
+     * authorized sharing this resource and these items for this lifetime.
+     */
+    createShareGrant(input: DcaShareGrantInput): Promise<string>;
+}
 
-    // 2b. Reject duplicate contentName values
-    const seenNames = new Set<string>();
-    for (const item of contentItems) {
-        if (seenNames.has(item.contentName)) {
-            throw new Error(`Duplicate contentName "${item.contentName}" in contentItems`);
-        }
-        seenNames.add(item.contentName);
+const DEFAULT_PERIOD_MINUTES = 60;
+const PERIOD_KEY_SECRET_BYTES = 32;
+// One chain window per UTC day. Fixed, because it enters every period key:
+// changing it, like changing the secret or periodMinutes, starts a new
+// generation whose keys differ from the old ones.
+const CHAINS_PER_DAY = 1;
+const ITEM_MEMBERS = ["name", "value", "contentType", "accessGroups"];
+
+function fail(message: string): never {
+    throw new Error(`createDcaPublisher: ${message}`);
+}
+
+function nonEmptyString(value: unknown): value is string {
+    return typeof value === "string" && value.length > 0;
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+    if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
+    const prototype = Object.getPrototypeOf(value);
+    return prototype === Object.prototype || prototype === null;
+}
+
+function decodePeriodKeySecret(secret: unknown): Uint8Array {
+    if (typeof secret !== "string" || !/^[A-Za-z0-9+/_-]+={0,2}$/.test(secret)) {
+        fail("periodKeySecret must be a base64 or base64url string");
     }
-
-    // 2c. Resolve scope for each content item (defaults to contentName)
-    const resolvedScopes: Record<string, string> = {};
-    for (const item of contentItems) {
-        resolvedScopes[item.contentName] = item.scope ?? item.contentName;
+    const bytes = fromBase64Url(secret.replace(/=+$/, ""));
+    if (bytes.length !== PERIOD_KEY_SECRET_BYTES) {
+        fail(
+            `periodKeySecret must decode to exactly ${PERIOD_KEY_SECRET_BYTES} bytes, got ${bytes.length}`,
+        );
     }
+    return bytes;
+}
 
-    // 3. Per content item: generate contentKey, IV, encrypt content, build manifest entry
-    const contentKeys: Record<string, Uint8Array> = {};
-    const content: Record<string, DcaContentEntry> = {};
-
-    for (const item of contentItems) {
-        const contentName = item.contentName;
-        const contentType = item.contentType ?? "text/html";
-        const scope = resolvedScopes[contentName];
-
-        const contentKey = generateAesKeyBytes();
-        const iv = generateIv();
-
-        // AAD binds ciphertext to domain|resourceId|contentName|scope
-        const aadString = `${domain}|${resourceId}|${contentName}|${scope}`;
-        const aadBytes = encodeUtf8(aadString);
-
-        const { encryptedContent } = await encryptContent(item.content, contentKey, iv, aadBytes);
-
-        contentKeys[contentName] = contentKey;
-
-        // 4. Wrap contentKey with each rotation-version wrapKey
-        //    scope (not contentName) is the HKDF salt — items sharing a scope share wrapKeys
-        const wrappedContentKey: DcaWrappedContentKeyEntry[] = [];
-        for (const version of [rotation.current, rotation.next]) {
-            const wrapKey = await deriveWrapKey(rotationSecret, scope, version.kid);
-
-            const wrapIv = generateIv();
-            const { encryptedContent: wrappedKey } = await aesGcmEncrypt(
-                contentKey,
-                wrapKey,
-                wrapIv,
-            );
-
-            wrappedContentKey.push({
-                kid: version.kid,
-                iv: toBase64Url(wrapIv),
-                ciphertext: toBase64Url(wrappedKey),
-            });
-        }
-
-        content[contentName] = {
-            contentType,
-            iv: toBase64Url(iv),
-            aad: aadString,
-            ciphertext: toBase64Url(encryptedContent),
-            wrappedContentKey,
-        };
-    }
-
-    // 5. For each issuer: wrap contentKeys and wrapKeys with the issuer's public key
-    const issuerData: Record<string, DcaIssuerEntry> = {};
-
-    for (const issuerConfig of issuers) {
-        const resolvedIssuerKeys = await resolveIssuerPublicKeys(issuerConfig, jwksOptions);
-
-        const issuerKeys: DcaIssuerKey[] = [];
-
-        // Resolve which content items to wrap for this issuer.
-        // scopes takes precedence: wrap all items whose scope is in the list.
-        // contentNames: wrap those specific items by name (name-granular mode).
-        let contentNamesToWrap: string[];
-        let isNameGranular = false;
-        if (issuerConfig.scopes && issuerConfig.scopes.length > 0) {
-            const scopeSet = new Set(issuerConfig.scopes);
-            contentNamesToWrap = [
-                ...new Set(
-                    contentItems
-                        .filter(item => scopeSet.has(resolvedScopes[item.contentName]))
-                        .map(item => item.contentName),
-                ),
-            ];
-        } else if (issuerConfig.contentNames && issuerConfig.contentNames.length > 0) {
-            contentNamesToWrap = [...new Set(issuerConfig.contentNames)];
-            isNameGranular = true;
-        } else {
-            throw new Error(`Issuer "${issuerConfig.issuerName}" must specify contentNames or scopes`);
-        }
-
-        if (contentNamesToWrap.length === 0) {
-            throw new Error(
-                `Issuer "${issuerConfig.issuerName}" resolved to zero content items — check that its scopes match at least one content item`,
-            );
-        }
-
-        for (const contentName of contentNamesToWrap) {
-            const contentKey = contentKeys[contentName];
-            if (!contentKey) {
-                throw new Error(`Content item "${contentName}" not found for issuer "${issuerConfig.issuerName}"`);
-            }
-
-            const scope = resolvedScopes[contentName];
-
-            // AAD binds wrapped blobs to this scope — tampering with scope causes unwrap failure
-            const wrapAad = encodeUtf8(scope);
-
-            for (const issuerKey of resolvedIssuerKeys) {
-                // Wrap contentKey for this issuer public key
-                const wrappedContentKey = await wrap(
-                    contentKey,
-                    issuerKey.key,
-                    issuerKey.algorithm,
-                    wrapAad,
-                );
-
-                // Wrap each rotation-version wrapKey for this issuer public key.
-                // In name-granular mode (contentNames), wrapKeys are omitted to
-                // prevent a client from reusing a shared scope wrapKey to decrypt
-                // other items in the same scope that were not explicitly granted.
-                const wrappedWrapKeys: DcaWrappedIssuerWrapKey[] = [];
-                if (!isNameGranular) {
-                    for (const version of [rotation.current, rotation.next]) {
-                        const wrapKey = await deriveWrapKey(rotationSecret, scope, version.kid);
-                        wrappedWrapKeys.push({
-                            kid: version.kid,
-                            key: await wrap(wrapKey, issuerKey.key, issuerKey.algorithm, wrapAad),
-                        });
-                    }
-                }
-
-                issuerKeys.push({
-                    contentName,
-                    scope,
-                    ...(issuerKey.kid ? { kid: issuerKey.kid } : {}),
-                    contentKey: wrappedContentKey,
-                    ...(wrappedWrapKeys.length > 0 ? { wrapKeys: wrappedWrapKeys } : {}),
-                });
-            }
-        }
-
-        // Single-key manifests echo the issuer's keyId at the entry level for
-        // backward compatibility; multi-key (JWKS) manifests carry the kid on
-        // each entry instead.
-        const entryKeyId =
-            !issuerConfig.jwksUri && issuerConfig.keyId ? { keyId: issuerConfig.keyId } : {};
-
-        issuerData[issuerConfig.issuerName] = {
-            unlockUrl: issuerConfig.unlockUrl,
-            ...entryKeyId,
-            keys: issuerKeys,
-        };
-    }
-
-    // 6. Build resource object
-    // Compute unique scopes (deduplicated, in order of first appearance)
-    const uniqueScopes = [...new Set(Object.values(resolvedScopes))];
-
-    const resource: DcaResource = {
-        renderId,
-        domain,
-        issuedAt: new Date().toISOString(),
-        resourceId,
-        scopes: uniqueScopes,
-        data: resourceData ?? {},
+async function importIssuerKey(issuer: DcaIssuerConfig): Promise<IssuerConfig> {
+    const der = parsePem(issuer.publicKeyPem);
+    const imports: Record<DcaIssuerAlgorithm, (key: Uint8Array) => Promise<WebCryptoKey>> = {
+        "ecdh-p256": importEcdhP256PublicKey,
+        "rsa-oaep": importRsaPublicKey,
     };
-
-    // 7. Sign resourceJWT
-    const signingKey = await getSigningKey();
-    const resourceJWT = await createResourceJwt(
-        resource,
-        signingKey,
-        signingKeyId ? { kid: signingKeyId } : undefined,
+    const candidates: DcaIssuerAlgorithm[] = issuer.algorithm
+        ? [issuer.algorithm]
+        : ["ecdh-p256", "rsa-oaep"];
+    for (const algorithm of candidates) {
+        try {
+            const publicKey = await imports[algorithm](der);
+            return { issuerName: issuer.issuerName, keyId: issuer.keyId, algorithm, publicKey };
+        } catch {
+            // try the next candidate
+        }
+    }
+    return fail(
+        `issuer "${issuer.issuerName}" publicKeyPem is not an ${candidates.join(" or ")} SPKI public key`,
     );
+}
 
-    // 8. Assemble manifest
-    const manifest: DcaManifest = {
-        version: "0.10",
-        resourceJWT,
-        content,
-        issuers: issuerData,
+function publishItem(item: DcaRenderItem): PublishItem {
+    if (!isPlainObject(item)) throw new Error("render: each item is an object");
+    for (const member of Object.keys(item)) {
+        if (!ITEM_MEMBERS.includes(member)) {
+            throw new Error(`render: item "${item.name}" has no member ${member}`);
+        }
+    }
+    const { name, value, contentType = "text/html", accessGroups } = item;
+    return {
+        name,
+        value,
+        contentType,
+        ...(accessGroups !== undefined ? { accessGroups: [...accessGroups] } : {}),
+    } as PublishItem;
+}
+
+/** Create a DCA v1 publisher. Synchronous config errors throw here; key errors at first use. */
+export function createDcaPublisher(config: DcaPublisherConfig): DcaPublisher {
+    if (!isPlainObject(config)) fail("takes one configuration object");
+    const { origin, signingKeyPem, signingKid, periodKeySecret, issuers } = config;
+    if (!nonEmptyString(origin)) fail("origin is required");
+    if (!nonEmptyString(signingKeyPem)) fail("signingKeyPem is required");
+    if (!nonEmptyString(signingKid)) fail("signingKid is required");
+    const periodMinutes = config.periodMinutes ?? DEFAULT_PERIOD_MINUTES;
+    if (!Number.isInteger(periodMinutes) || periodMinutes <= 0 || 1440 % periodMinutes !== 0) {
+        fail(`periodMinutes must be a whole number of minutes that divides 1440, got ${periodMinutes}`);
+    }
+    if (!Array.isArray(issuers) || issuers.length === 0) fail("issuers must list at least one issuer");
+    for (const issuer of issuers) {
+        if (
+            !isPlainObject(issuer) ||
+            !nonEmptyString(issuer.issuerName) ||
+            !nonEmptyString(issuer.keyId) ||
+            !nonEmptyString(issuer.publicKeyPem)
+        ) {
+            fail("each issuer needs issuerName, keyId and publicKeyPem");
+        }
+        if (issuer.algorithm !== undefined && issuer.algorithm !== "ecdh-p256" && issuer.algorithm !== "rsa-oaep") {
+            fail(`issuer "${issuer.issuerName}" algorithm must be "ecdh-p256" or "rsa-oaep"`);
+        }
+    }
+
+    const periodKeySupply: PeriodKeySupply | undefined =
+        periodKeySecret === undefined
+            ? undefined
+            : periodKeySupplyFor(
+                  periodFamilyGeneration({
+                      keyDerivationSecret: decodePeriodKeySecret(periodKeySecret),
+                      geometry: { chainsPerDay: CHAINS_PER_DAY, periodMinutes },
+                  }),
+              );
+    const clock = config.clock ?? { now: () => new Date() };
+    const random = config.random ?? {
+        bytes: (n: number) => globalThis.crypto.getRandomValues(new Uint8Array(n)),
     };
 
-    // 9. Build HTML strings.
-    // Escape closing script tags to prevent script-breakout XSS when embedding JSON in HTML.
-    const manifestScript = `<script type="application/json" class="dca-manifest">${JSON.stringify(manifest).replace(/<\//g, "\\u003c/")}</script>`;
+    let ready:
+        | Promise<{ publish: ReturnType<typeof createPublisher>["publish"]; signingKey: WebCryptoKey }>
+        | undefined;
 
-    // 10. JSON API response is just the manifest (ciphertext is already inline)
-    const json: DcaJsonApiResponse = manifest;
+    async function build() {
+        let signingKey: WebCryptoKey;
+        try {
+            signingKey = await importEcdsaP256PrivateKey(signingKeyPem);
+        } catch {
+            fail("signingKeyPem is not an ES256 (ECDSA P-256) PKCS8 private key");
+        }
+        const issuerConfigs = await Promise.all(issuers.map(importIssuerKey));
+        const publisher = createPublisher({
+            origin,
+            clock,
+            random,
+            signingKeys: { [signingKid]: signingKey },
+            signingKid,
+            issuers: issuerConfigs,
+            // The reference has no default scope: name each issuer's supply.
+            // Every issuer gets every item's content key and every group's period keys.
+            issuerSupplyPlanFor: (_issuer, render) => ({
+                contentKeyNames: [...render.contentNames],
+                suppliedAccessGroups: [...render.accessGroups],
+            }),
+            ...(periodKeySupply ? { periodKeySupply } : {}),
+            period: { length: periodMinutes },
+        });
+        return { publish: publisher.publish, signingKey };
+    }
+
+    function init() {
+        ready ??= build();
+        return ready;
+    }
 
     return {
-        manifest,
-        html: {
-            manifestScript,
+        async render(input) {
+            if (!isPlainObject(input)) throw new Error("render: takes { resourceId, data, items }");
+            const { resourceId, data, items } = input;
+            if (!isPlainObject(data)) throw new Error("render: data must be a plain JSON object");
+            if (!Array.isArray(items)) throw new Error("render: items must be a list");
+            const publishItems = items.map(publishItem);
+            if (!periodKeySupply) {
+                const grouped = publishItems.find((item) => item.accessGroups?.length);
+                if (grouped) {
+                    throw new Error(
+                        `render: item "${grouped.name}" names accessGroups, which needs a periodKeySecret`,
+                    );
+                }
+            }
+            const { publish } = await init();
+            const rendered = await publish({ resourceId, data, items: publishItems });
+            return {
+                dcaData: rendered.dcaData,
+                sealedContent: rendered.sealedContent,
+                markup: writeMarkupDelivery(rendered),
+            };
         },
-        json,
+
+        async createShareGrant(input) {
+            if (!isPlainObject(input)) throw new Error("createShareGrant: takes one input object");
+            const { resourceId, contentNames, expiresInSeconds, expiresAt, notBefore, issuingAuthority, audience } =
+                input;
+            if ((expiresInSeconds === undefined) === (expiresAt === undefined)) {
+                throw new Error("createShareGrant: give exactly one of expiresInSeconds or expiresAt");
+            }
+            const { signingKey } = await init();
+            const iat = Math.floor(clock.now().getTime() / 1000);
+            const exp =
+                expiresAt !== undefined ? Math.floor(expiresAt.getTime() / 1000) : iat + Number(expiresInSeconds);
+            const claims = {
+                publisher: origin,
+                sub: resourceId,
+                contentNames: Array.isArray(contentNames) ? [...contentNames] : contentNames,
+                iat,
+                exp,
+                ...(notBefore !== undefined ? { nbf: Math.floor(notBefore.getTime() / 1000) } : {}),
+                ...(issuingAuthority !== undefined ? { iss: issuingAuthority } : {}),
+                ...(audience !== undefined ? { aud: audience } : {}),
+            };
+            return mintSignedRecipientGrant({
+                request: claims,
+                authorize: (authorized) => authorized,
+                signer: { kid: signingKid, alg: "ES256", key: signingKey },
+            });
+        },
     };
 }

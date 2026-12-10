@@ -57,6 +57,20 @@ export interface PublisherContribution {
   [seam: string]: unknown;
 }
 
+/**
+ * core-publisher/issuerSupplyPlan.js DeclaredIssuerSupplyPlan. The two selections
+ * are required (the reference has no default scope); an empty list supplies none.
+ */
+export interface DeclaredIssuerSupplyPlan {
+  contentKeyNames: string[];
+  suppliedAccessGroups: string[];
+  reachableContentNames?: string[];
+  issuerMembers?: Record<string, unknown>;
+  contentKeyWrap?: object;
+  periodKeyDelivery?: Record<string, ('period-keys' | 'chain-keys')[]>;
+  periodKeySourceTs?: Record<string, string[]>;
+}
+
 export interface PublisherEntryConfig {
   origin: string;
   developmentHttpOrigin?: boolean;
@@ -70,7 +84,7 @@ export interface PublisherEntryConfig {
   issuerSupplyPlanFor: (
     issuer: IssuerConfig,
     render: { accessGroups: string[]; contentNames: string[]; now: Date }
-  ) => object;
+  ) => DeclaredIssuerSupplyPlan;
   periodKeySupply?: PeriodKeySupply;
   period?: Period;
   keySealing?: KeySealing;

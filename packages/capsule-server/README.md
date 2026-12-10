@@ -1,8 +1,14 @@
 # @sesamy/capsule-server
 
-Server-side **DCA (Delegated Content Access)** library — encrypt content for publishers and handle unlock requests for issuers.
+Server-side publisher for [Delegated Content Access (DCA) v1](https://github.com/publishlab/delegated-content-access).
+Your CMS calls it while rendering an article: it encrypts the premium parts of
+the page, seals their keys for the issuers you work with (such as Sesamy), and
+signs the page's resource claims. The reader's browser later asks an issuer to
+unlock the page; the issuer decides whether the reader has access and returns
+the keys.
 
-For the full architecture walkthrough, see the [server docs](https://capsule.sesamy.dev/docs/server).
+The library wraps the DCA reference implementation (v1.0.0-alpha.4), vendored
+unchanged in this package. It never talks to the network.
 
 ## Installation
 
@@ -12,460 +18,244 @@ npm install @sesamy/capsule-server
 pnpm add @sesamy/capsule-server
 ```
 
-## Quick Start
+## Runtime requirements
 
-### Publisher (CMS side)
+- Node.js 20 or later, Cloudflare Workers, or a modern browser runtime.
+- Web Crypto (`globalThis.crypto`) and the global `CryptoKey`. The package has
+  no `node:*` imports and no runtime dependencies.
+
+## Quick start
 
 ```typescript
 import { createDcaPublisher } from "@sesamy/capsule-server";
 
 const publisher = createDcaPublisher({
-  domain: "www.news-site.com",
-  signingKeyPem: process.env.PUBLISHER_ES256_PRIVATE_KEY!,
-  rotationSecret: process.env.ROTATION_SECRET!,
+    origin: "https://www.acme-news.example",
+    signingKeyPem: process.env.PUBLISHER_SIGNING_KEY!,
+    signingKid: process.env.PUBLISHER_SIGNING_KID!,
+    periodKeySecret: process.env.PERIOD_KEY_SECRET!,
+    issuers: [
+        {
+            issuerName: "sesamy",
+            keyId: process.env.SESAMY_ISSUER_KEY_ID!,
+            publicKeyPem: process.env.SESAMY_ISSUER_PUBLIC_KEY!,
+        },
+    ],
 });
 
-const result = await publisher.render({
-  resourceId: "article-123",
-  contentItems: [
-    { contentName: "bodytext", content: "<p>Premium article body...</p>" },
-  ],
-  issuers: [
-    {
-      issuerName: "sesamy",
-      publicKeyPem: process.env.SESAMY_ECDH_PUBLIC_KEY!,
-      keyId: "2025-10",
-      unlockUrl: "https://api.sesamy.com/unlock",
-      contentNames: ["bodytext"],
+const { markup } = await publisher.render({
+    resourceId: "article-123",
+    data: {
+        entitlementScopes: ["sid:acme-plus-monthly"],
+        paywallUrl: "https://www.acme-news.example/subscribe",
+        resourceUrl: "https://www.acme-news.example/articles/article-123",
     },
-  ],
+    items: [
+        { name: "bodytext", value: "<p>The full article…</p>", accessGroups: ["premium"] },
+    ],
 });
 
-// Embed in HTML — the manifest is self-contained, ciphertext lives inside it.
-const html = `
-  <head>${result.html.manifestScript}</head>
-  <article data-dca-content-name="bodytext"></article>
-`;
+// Put `markup` in the page; the DCA client finds it there.
 ```
 
-### Issuer (unlock side)
+Create the publisher once per process and reuse it. Keys are imported on the
+first `render` or `createShareGrant` call.
+
+## Configuration
+
+| Option | Required | Description |
+| --- | --- | --- |
+| `origin` | yes | The canonical https origin of your site, exactly as the browser reports it: `https://www.acme-news.example`. No path, no trailing slash. It is signed into every page. |
+| `signingKeyPem` | yes | Your ES256 (ECDSA P-256) private key, PKCS8 PEM. Signs every page and share grant. |
+| `signingKid` | yes | The key id issuers know your signing key by. It becomes the `kid` header of every signed token. |
+| `periodKeySecret` | when any item uses `accessGroups` | 32 random bytes, base64 or base64url. See [Period keys](#period-keys). |
+| `periodMinutes` | no | Period length in minutes. Default `60`. Must divide 1440 and be at least 5. |
+| `issuers` | yes | The issuers you work with. See [Issuers](#issuers). |
+
+Errors in the shape of the options (a missing origin, a bad `periodMinutes`, a
+secret that is not 32 bytes) throw from `createDcaPublisher`. Key errors (a PEM
+that does not import) and a non-canonical origin reject the first `render` or
+`createShareGrant` call.
+
+## Rendering a page
 
 ```typescript
-import { createDcaIssuer } from "@sesamy/capsule-server";
-
-const issuer = createDcaIssuer({
-  issuerName: "sesamy",
-  privateKeyPem: process.env.ISSUER_ECDH_P256_PRIVATE_KEY!,
-  keyId: "2025-10",
-  trustedPublisherKeys: {
-    "www.news-site.com": process.env.PUBLISHER_ES256_PUBLIC_KEY!,
-  },
-});
-
-app.post("/api/unlock", async (req, res) => {
-  // Your access check here — then hand the decision to issuer.unlock().
-  const result = await issuer.unlock(req.body, {
-    grantedContentNames: ["bodytext"],
-    deliveryMode: "direct", // or "wrapKey" for client-side caching
-  });
-  res.json(result);
-});
-```
-
-## Deployment modes
-
-The `rotationSecret` lifecycle depends on which issuer you're talking to.
-
-- **OSS issuer (this package's `createDcaIssuer`)** — the publisher derives wrapKeys via HKDF and wraps them with the issuer's public key. The `rotationSecret` never leaves the publisher; the issuer unwraps with its own private key. This is what the Quick Start above shows.
-- **Hosted Sesamy issuer at `api2.sesamy.com/capsule/vendors/{vendor}/unlock`** — the issuer derives wrapKeys server-side from a vendor-scoped rotationSecret stored alongside the vendor's keys, and ignores the publisher's wrapped wrapKey blobs on the wire. In this mode the publisher's `rotationSecret` **must match** the value Sesamy has on file for your vendor; coordinate it via the vendor onboarding flow. A locally generated random secret will produce wrapKey bytes that don't match anything the issuer returns and the client will fail with `"DCA: could not unwrap contentKey — no matching wrapKey"`.
-
-If you control the issuer, use the OSS path. If you depend on the hosted Sesamy issuer, treat `rotationSecret` as shared configuration, not a per-publisher secret.
-
-## Publisher API
-
-### `createDcaPublisher(config)`
-
-| Param | Type | Required | Description |
-| ----- | ---- | -------- | ----------- |
-| `domain` | `string` | yes | Publisher domain (e.g. `"www.news-site.com"`) |
-| `signingKeyPem` | `string` | yes | ES256 (ECDSA P-256) private key PEM |
-| `rotationSecret` | `string \| Uint8Array` | yes | Base64-encoded 256-bit secret for wrapKey derivation. Against the hosted Sesamy issuer, this must match the secret registered for your vendor — see [Deployment modes](#deployment-modes). |
-| `signingKeyId` | `string` | no | Identifier for the signing key. When set, emitted as the JWT header `kid`. Required for JWKS-based issuer verification — must match a `kid` in the publisher's JWKS. |
-| `rotationIntervalHours` | `number` | no | WrapKey rotation granularity in hours (default: `1`) |
-| `jwksCache` | `DcaJwksCache` | no | Pluggable cache for issuer JWKS documents (default: in-memory) |
-| `jwksStaleWindowSeconds` | `number` | no | Stale-if-error window for JWKS (default: 30 days) |
-
-Returns `{ render, createShareLinkToken }`.
-
-### `publisher.render(options)`
-
-```typescript
-const result = await publisher.render({
-  resourceId: "article-123",
-  contentItems: [
-    { contentName: "bodytext", content: "<p>Premium content</p>" },
-    { contentName: "sidebar", scope: "bodytext", content: "<aside>...</aside>" },
-  ],
-  issuers: [
-    {
-      issuerName: "sesamy",
-      publicKeyPem: issuerPublicKey,
-      keyId: "2025-10",
-      unlockUrl: "https://api.sesamy.com/unlock",
-      contentNames: ["bodytext", "sidebar"],
-    },
-  ],
-  resourceData: { title: "My Article", tier: "premium" },
+const { dcaData, sealedContent, markup } = await publisher.render({
+    resourceId: "article-123",
+    data: { entitlementScopes: ["sid:acme-plus-monthly"] },
+    items: [
+        { name: "bodytext", value: "<p>The full article…</p>", accessGroups: ["premium"] },
+        { name: "factbox", value: "<p>Key figures…</p>" },
+        { name: "scores", value: new TextEncoder().encode('{"home":2}'), contentType: "application/json" },
+    ],
 });
 ```
 
-**Content items:**
+- `resourceId` is your stable id for the article.
+- `items` are the protected parts of the page. Each has a `name` (its
+  `contentName`, unique on the page), a `value` (a string, encoded as UTF-8, or
+  bytes), an optional `contentType` (default `text/html`), and optional
+  `accessGroups`.
+- `data` is signed into the page unchanged. It must be a plain JSON object.
 
-| Field | Type | Required | Description |
-| ----- | ---- | -------- | ----------- |
-| `contentName` | `string` | yes | Item identifier (e.g. `"bodytext"`) |
-| `content` | `string` | yes | Plaintext to encrypt |
-| `scope` | `string` | no | Access scope. Defaults to `contentName`. Items sharing a scope share a wrapKey (enables role-based caching). |
-| `contentType` | `string` | no | MIME type (default: `"text/html"`) |
+Every render draws a fresh render id and fresh content keys, so the same
+article rendered twice produces different ciphertext. Cache the rendered page,
+not the inputs.
 
-**Issuer config** (exactly one of `publicKeyPem` / `jwksUri` is required):
+### Data conventions for Sesamy
 
-| Field | Type | Required | Description |
-| ----- | ---- | -------- | ----------- |
-| `issuerName` | `string` | yes | Issuer identifier |
-| `publicKeyPem` | `string` | conditional | ECDH P-256 or RSA-OAEP public key PEM. Mutually exclusive with `jwksUri`. |
-| `jwksUri` | `string` | conditional | JWKS URL (see [Issuer Key Resolution](#issuer-key-resolution-jwks)). Mutually exclusive with `publicKeyPem`. |
-| `keyId` | `string` | conditional | Required with `publicKeyPem`; ignored with `jwksUri` (each JWKS key carries its own `kid`). |
-| `unlockUrl` | `string` | yes | Issuer's unlock endpoint URL |
-| `contentNames` | `string[]` | conditional | Content items to wrap for this issuer |
-| `scopes` | `string[]` | conditional | Or: scopes to wrap (takes precedence over `contentNames`) |
-| `algorithm` | `"ECDH-P256" \| "RSA-OAEP"` | no | Auto-detected from PEM if omitted |
+Sesamy's issuer reads these members of `data`. Anything else is passed through.
 
-**Result:**
+| Member | Type | Meaning |
+| --- | --- | --- |
+| `entitlementScopes` | `string[]` | The passes that open this article, for example `["sid:acme-plus-monthly"]`. |
+| `paywallUrl` | `string` | The paywall that applies when the reader has no entitlement. |
+| `resourceUrl` | `string` | The canonical URL of the article. |
 
-| Field | Type | Description |
-| ----- | ---- | ----------- |
-| `manifest` | `DcaManifest` | Self-contained manifest (metadata + ciphertext + wrapped keys) |
-| `html.manifestScript` | `string` | `<script type="application/json" class="dca-manifest">...</script>` |
-| `json` | `DcaJsonApiResponse` | Same as `manifest` — for JSON API responses |
+Because `data` is signed, a reader cannot change which passes or paywall apply
+to an article.
 
-### `publisher.createShareLinkToken(options)`
+### Embedding the markup
 
-```typescript
-const token = await publisher.createShareLinkToken({
-  resourceId: "article-123",
-  contentNames: ["bodytext"],
-  expiresIn: 604800,   // 7 days (default)
-  maxUses: 10,
-});
+`markup` is two inert JSON script elements:
+
+```html
+<script type="application/json" class="dca-data">{"version":"1",…}</script>
+<script type="application/json" class="dca-sealed-content">[{"contentName":"bodytext","content":"…"}]</script>
 ```
 
-| Field | Type | Required | Description |
-| ----- | ---- | -------- | ----------- |
-| `resourceId` | `string` | yes | Resource this token grants access to |
-| `contentNames` | `string[]` | conditional | Content items to grant |
-| `scopes` | `string[]` | conditional | Or: scopes to grant (mutually exclusive with `contentNames`) |
-| `expiresIn` | `number` | no | Token lifetime in seconds (default: 7 days) |
-| `maxUses` | `number` | no | Advisory — enforced by issuer callback |
-| `jti` | `string` | no | Unique token ID (auto-generated if omitted) |
-| `data` | `Record<string, unknown>` | no | Publisher-defined metadata |
+Place both in the page's HTML as they are. The JSON is escaped so it cannot
+close the script element. Leave the plaintext of protected items out of the
+page.
 
-## Issuer API
+## Period keys
 
-### `createDcaIssuer(config)`
+An item with `accessGroups` also has its content key wrapped under a period
+key for each group: one for the current period and one for the next. An
+issuer that grants a reader the `premium` period key lets that reader's
+browser open every `premium` item rendered in that period, on any page,
+without asking again. Items without `accessGroups` are opened one by one with
+their content keys.
 
-| Param | Type | Required | Description |
-| ----- | ---- | -------- | ----------- |
-| `issuerName` | `string` | yes | Issuer identifier |
-| `privateKeyPem` | `string` | yes | ECDH P-256 or RSA-OAEP private key PEM |
-| `keyId` | `string` | yes | Issuer's own key ID — matches a `kid` on manifest `keys[]` entries |
-| `trustedPublisherKeys` | `Record<string, string \| DcaTrustedPublisher>` | yes | Publisher domain → signing key PEM, JWKS URL, or extended config |
-| `jwksCache` | `DcaJwksCache` | no | Pluggable cache for publisher JWKS documents (default: in-memory) |
-| `jwksStaleWindowSeconds` | `number` | no | Stale-if-error window (default: 30 days) |
-| `jwksFetchTimeoutMs` | `number` | no | HTTP timeout for JWKS fetches (default: 5000 ms) |
+Period keys are derived from `periodKeySecret` with the canonical construction
+of the DCA chain-key profile. What that means for you:
 
-**Trusted-publisher config** — exactly one of `signingKeyPem` or `jwksUri` per entry. A bare string is shorthand for `{ signingKeyPem: "..." }`:
+- **The secret stays on the publisher.** Issuers never see it. They only
+  receive period keys, sealed to their own key, inside each page.
+- **Every node must have the same secret and the same `periodMinutes`.**
+  Then every server and every render produce the same period key for the same
+  group and period, which is what lets a reader reuse it across pages. Nodes
+  with different secrets produce pages that do not share period keys.
+- **Rotating the secret starts a new generation.** Pages rendered after the
+  change use new period keys. Pages already rendered and cached keep the keys
+  sealed into them and still unlock; readers need one fresh unlock for new
+  pages. Changing `periodMinutes` has the same effect.
+- Guard the secret like a private key: anyone holding it can derive every
+  period key of your site.
+
+Generate one with `npx @sesamy/capsule-server generate-period-secret`.
+
+## Issuers
+
+Each entry in `issuers` is an issuer you work with:
 
 ```typescript
-trustedPublisherKeys: {
-  // Simplest: pinned PEM, out-of-band distribution.
-  "blog.example.com": process.env.BLOG_ES256_PUB!,
-
-  // JWKS-backed: picks up publisher rotation automatically (see "Publisher Key Resolution" below).
-  "news.example.com": {
-    jwksUri: "https://news.example.com/.well-known/dca-publishers.json",
-    allowedResourceIds: [/^premium-/],
-  },
-
-  // Extended form with a pinned PEM + resource constraints.
-  "other.example.com": {
-    signingKeyPem: process.env.OTHER_ES256_PUB!,
-    allowedResourceIds: ["article-1"],
-  },
+{
+    issuerName: "sesamy",          // the name the issuer operates under
+    keyId: "enc-2026-12-10",       // the id of the issuer's opening key
+    publicKeyPem: "-----BEGIN PUBLIC KEY-----\n…",
+    algorithm: "ecdh-p256",        // optional: "ecdh-p256" or "rsa-oaep"
 }
 ```
 
-### `issuer.unlock(request, accessDecision)`
+The issuer gives you its public key PEM and `keyId` out of band, and you give
+it your signing public key, your `signingKid` and your `origin`. DCA defines
+no discovery for either direction. Supported issuer keys are ECDH P-256 and
+RSA-OAEP with at least 2048 bits. The algorithm is detected from the PEM when
+you leave it out.
+
+Every issuer receives the content key of every item and the period keys of
+every access group on the page. The issuer decides, per reader, which of them
+to hand out.
+
+## Share grants
+
+A share grant lets someone read specific items of one article without a
+subscription, for a limited time: a gift link or a press preview.
 
 ```typescript
-const result = await issuer.unlock(req.body, {
-  grantedContentNames: ["bodytext"], // or: grantedScopes: ["premium"]
-  deliveryMode: "direct",             // or "wrapKey"
+const token = await publisher.createShareGrant({
+    resourceId: "article-123",
+    contentNames: ["bodytext"],
+    expiresInSeconds: 7 * 24 * 3600, // or expiresAt: new Date(...)
 });
+const link = `https://www.acme-news.example/articles/article-123?share=${token}`;
 ```
 
-**Delivery modes:**
+The token is a `dca-share+jwt` recipient grant, signed with your signing key
+and `signingKid`, with `publisher` set to your `origin`. Optional members are
+`notBefore` (a `Date`), `issuingAuthority` (the `iss` claim) and `audience`
+(the `aud` claim). An issuer that accepts share grants from you verifies them
+with your signing public key.
 
-- `"direct"` — return the content key directly (one-time, no caching).
-- `"wrapKey"` — return wrapKeys (cacheable; client unwraps content keys locally from the manifest).
+Only call `createShareGrant` after you have decided the requester may share
+this article and these items for this long. Anyone holding the token can read
+those items until it expires.
 
-### `issuer.unlockWithShareToken(request, options?)`
+## Rotating the signing key
 
-Processes unlock requests carrying a `shareToken`. Verifies both the resource JWT and the share token signature against the publisher's trusted signing key.
-
-```typescript
-const result = await issuer.unlockWithShareToken(req.body, {
-  deliveryMode: "direct",
-  onShareToken: async (payload, resource) => {
-    await incrementShareUseCount(payload.jti);
-    // Throw to reject (e.g., rate limit exceeded).
-  },
-});
-```
-
-### `issuer.verify(request)`
-
-Verifies request JWTs without unwrapping. Useful for pre-flight checks.
-
-### `issuer.verifyShareToken(token, domain)`
-
-Verifies a share token standalone.
-
-## Issuer Key Resolution (JWKS)
-
-Publishers can reference issuer public keys either directly (`publicKeyPem`) or via a JWKS URL (`jwksUri`). JWKS is recommended when the issuer rotates encryption keys — it makes rotation a no-op for publishers.
-
-### How It Works
-
-1. Issuer publishes a JWKS at a stable URL (e.g. `https://sesamy.com/.well-known/dca-issuers.json`) per [RFC 7517](https://datatracker.ietf.org/doc/html/rfc7517).
-2. Publisher fetches once, caches in-memory honoring `Cache-Control: max-age` (fallback 1h).
-3. At render time, the publisher wraps content for **every** currently-active key in the JWKS. Each manifest `keys[]` entry is tagged with its `kid`.
-4. The issuer selects the entry matching its configured `keyId` at unlock time.
-
-During rotation overlap, the publisher produces 2 wrapped entries per content item — one per active issuer kid. Either issuer key can unwrap.
-
-### Key Selection
-
-A JWKS entry is considered active when:
-
-- `kid` is present
-- `kty` is `EC` with `crv: "P-256"`, or `kty` is `RSA`
-- `use` is `"enc"` or absent
-- `status` is not `"retired"` (non-standard, honored if present)
-
-### Usage
+Issuers select your verification key by the `kid` in each page's header. To
+rotate, give the issuer the new public key under a new kid, then switch
+`signingKeyPem` and `signingKid`. If your issuer fetches publisher keys from a
+JWKS, serve one with `buildPublisherJwksDocument`, listing both keys during
+the rotation:
 
 ```typescript
-const publisher = createDcaPublisher({
-  domain: "news.example.com",
-  signingKeyPem: process.env.PUBLISHER_ES256_PRIVATE_KEY!,
-  rotationSecret: process.env.ROTATION_SECRET!,
-});
+import { buildPublisherJwksDocument } from "@sesamy/capsule-server";
 
-await publisher.render({
-  resourceId: "article-123",
-  contentItems: [{ contentName: "bodytext", content: "..." }],
-  issuers: [
-    {
-      issuerName: "sesamy",
-      jwksUri: "https://sesamy.com/.well-known/dca-issuers.json",
-      unlockUrl: "https://api.sesamy.com/unlock",
-      contentNames: ["bodytext"],
-    },
-  ],
-});
-```
-
-### Caching and Stale-if-Error
-
-Freshness is driven by the JWKS response's `Cache-Control: max-age` (1h fallback). When the upstream refresh fails, the publisher serves the stale cached copy for up to **30 days past freshness** by default. Availability beats freshness — a blip in the JWKS host shouldn't break rendering. After the stale window, render throws with the URL in the error message.
-
-The default cache is an in-memory Map scoped to the module. For multi-process deployments, supply a persistent backend:
-
-```typescript
-import type { DcaJwksCache, DcaJwksCacheEntry } from "@sesamy/capsule-server";
-
-const kvCache: DcaJwksCache = {
-  async get(url) {
-    const raw = await env.JWKS_KV.get(url);
-    return raw ? (JSON.parse(raw) as DcaJwksCacheEntry) : undefined;
-  },
-  async set(url, entry) {
-    await env.JWKS_KV.put(url, JSON.stringify(entry), {
-      expiration: Math.floor(entry.staleUntil / 1000),
-    });
-  },
-};
-
-const publisher = createDcaPublisher({
-  domain: "news.example.com",
-  signingKeyPem: process.env.PUBLISHER_ES256_PRIVATE_KEY!,
-  rotationSecret: process.env.ROTATION_SECRET!,
-  jwksCache: kvCache,
-  jwksStaleWindowSeconds: 30 * 24 * 3600, // default
-});
-```
-
-### Force-Refresh
-
-If the issuer returns "unknown kid" on unlock, the JWKS cache is stale. Force-refresh bypasses freshness while still honoring stale-fallback on error:
-
-```typescript
-import { refreshJwks } from "@sesamy/capsule-server";
-
-await refreshJwks("https://sesamy.com/.well-known/dca-issuers.json", {
-  cache: kvCache,
-});
+const jwks = await buildPublisherJwksDocument([
+    { publicKeyPem: process.env.PUBLISHER_PUBLIC_KEY!, kid: process.env.PUBLISHER_SIGNING_KID! },
+]);
+// Serve at https://www.acme-news.example/.well-known/dca-publishers.json
 ```
 
 ## Generating keys
 
-The package ships with a small CLI that prints keys and secrets to stdout. Nothing is written to disk — pipe or redirect yourself.
-
 ```bash
-# Publisher ECDSA P-256 keypair (PEM). Private for signing, public shared with issuers.
+# ES256 signing keypair and a kid (publisher)
 npx @sesamy/capsule-server generate-publisher-keys
 
-# Issuer ECDH P-256 keypair. Private as PEM, public as a JWK
-# (use: "enc", alg: "ECDH-ES", kid: "enc-<unix-ms>") ready for .well-known/dca-issuers.json.
-npx @sesamy/capsule-server generate-issuer-keys
-
-# 32 random bytes, base64. Publisher-only rotation secret.
+# periodKeySecret: 32 random bytes, base64url (publisher)
 npx @sesamy/capsule-server generate-period-secret
 
-# Publisher keys (private + public) + period secret, formatted as .env lines.
-npx @sesamy/capsule-server generate-all
-```
-
-Every subcommand accepts `--json` for machine-readable output:
-
-```bash
-npx @sesamy/capsule-server generate-issuer-keys --json | jq -r .privateKeyPem > issuer.pem
-```
-
-End-to-end first-time setup:
-
-```bash
-# Publisher side: seed .env.local. PUBLISHER_PUBLIC_KEY in there is what you hand to issuers.
-npx @sesamy/capsule-server generate-all >> .env.local
-
-# Issuer side: keep the private PEM, publish the JWK at .well-known/dca-issuers.json.
+# ECDH P-256 keypair and a keyId (issuer side, or for testing)
 npx @sesamy/capsule-server generate-issuer-keys
+
+# Publisher keys, kid and period secret as .env lines
+npx @sesamy/capsule-server generate-all >> .env.local
 ```
 
-### Programmatic equivalent
-## Publisher Key Resolution (JWKS)
+Add `--json` for machine-readable output.
 
-Symmetrically to issuer encryption keys, publishers may publish their ES256 **signing** keys at `.well-known/dca-publishers.json` so JWKS-configured issuers can resolve them dynamically. This makes publisher key rotation transparent — no redeploy per issuer.
+## Migrating from 0.x
 
-### Publisher side
+1.0 replaces the pre-standard DCA 0.10 format with DCA v1. Pages rendered by
+0.x and 1.0 are not compatible: update the client and the issuer together with
+the publisher.
 
-Set `signingKeyId` on `createDcaPublisher` so every signed JWT carries a `kid` in its header. Serve the corresponding JWKS document from your own route:
-
-```typescript
-import {
-  createDcaPublisher,
-  buildPublisherJwksDocument,
-} from "@sesamy/capsule-server";
-
-const publisher = createDcaPublisher({
-  domain: "news.example.com",
-  signingKeyPem: process.env.PUBLISHER_SIGNING_KEY!,
-  signingKeyId: process.env.PUBLISHER_SIGNING_KEY_ID!, // e.g. "sig-2026-04"
-  rotationSecret: process.env.PERIOD_SECRET!,
-});
-
-// Serve at https://news.example.com/.well-known/dca-publishers.json
-const jwks = await buildPublisherJwksDocument([
-  {
-    publicKeyPem: process.env.PUBLISHER_PUBLIC_KEY!,
-    kid: process.env.PUBLISHER_SIGNING_KEY_ID!,
-  },
-]);
-app.get("/.well-known/dca-publishers.json", (_req, res) => {
-  res.set("Cache-Control", "public, max-age=3600").json(jwks);
-});
-```
-
-During rotation, include both keys in the JWKS and switch `signingKeyId` to the new one. Issuers pick up the new key on their next refresh (or immediately via force-refresh on unknown-kid).
-
-### Issuer side
-
-Replace the pinned PEM with `jwksUri`:
-
-```typescript
-const issuer = createDcaIssuer({
-  issuerName: "sesamy",
-  privateKeyPem: process.env.ISSUER_PRIVATE_KEY!,
-  keyId: process.env.ISSUER_KEY_ID!,
-  trustedPublisherKeys: {
-    "news.example.com": {
-      jwksUri: "https://news.example.com/.well-known/dca-publishers.json",
-    },
-  },
-});
-```
-
-The issuer selects a key from the JWKS by the `kid` on the JWT header. When the kid isn't in the current (cached) JWKS, the cache is force-refreshed once before failing — the usual case is a publisher rotation between cache fetches.
-
-### JWKS selection rules
-
-A JWKS entry is considered active when:
-
-- `kid` is present
-- `kty` is `EC` with `crv: "P-256"` (ES256)
-- `use` is `"sig"` or absent
-- `status` is not `"retired"` (non-standard, honored if present)
-
-RSA signing keys are not supported — DCA JWTs are fixed to ES256.
-
-### Recommended vs required
-
-JWKS is **recommended, not required**. Pinned `signingKeyPem` is fine for small deployments where you control both sides and publisher rotation is rare. Switch to JWKS when multiple issuers trust the same publisher, or when rotation automation matters more than the one-time setup cost.
-
-## Key Generation
-
-```typescript
-import {
-  generateEcdsaP256KeyPair,
-  generateEcdhP256KeyPair,
-  exportP256KeyPairPem,
-  generateAesKeyBytes,
-  toBase64,
-} from "@sesamy/capsule-server";
-
-// Publisher signing key (ES256)
-const signing = await generateEcdsaP256KeyPair();
-const signingPem = await exportP256KeyPairPem(signing.privateKey, signing.publicKey);
-// → signingPem.privateKeyPem (keep private) / publicKeyPem (share with issuers)
-
-// Issuer wrapping key (ECDH P-256)
-const wrapping = await generateEcdhP256KeyPair();
-const wrappingPem = await exportP256KeyPairPem(wrapping.privateKey, wrapping.publicKey);
-// → wrappingPem.publicKeyPem (share with publishers — or publish via JWKS)
-
-// Rotation secret (publisher-only, never shared)
-const rotationSecret = toBase64(generateAesKeyBytes());
-```
-
-## Low-Level Exports
-
-- **Encryption:** `encryptContent`, `decryptContent`, `wrapContentKey`, `unwrapContentKey`, `generateContentKey`, `generateIv`
-- **JWT:** `createJwt`, `verifyJwt`, `decodeJwtPayload`, `decodeJwtHeader`, `createResourceJwt`, `resourceJwtPayloadToResource`, `computeProofHash`
-- **Wrap (ECDH / RSA-OAEP):** `wrap`, `unwrap`, `wrapEcdhP256`, `unwrapEcdhP256`, `wrapRsaOaep`, `unwrapRsaOaep`, `importIssuerPublicKey`, `importIssuerPrivateKey`
-- **JWKS:** `fetchJwks`, `refreshJwks`, `getActiveIssuerKeys`, `selectActiveKeys`, `selectActivePublisherKeys`, `resolvePublisherKey`, `clearJwksCache`
-- **Publisher JWKS:** `buildPublisherJwk`, `buildPublisherJwksDocument`
-- **Rotation:** `formatTimeKid`, `getCurrentRotationVersions`, `deriveWrapKey`, `generateRenderId`
-- **Crypto primitives:** `sha256`, `hkdf`, ECDH/ECDSA/RSA key utilities, `toBase64Url`, `fromBase64Url`, `toBase64`, `fromBase64`
-
-See [src/index.ts](src/index.ts) for the full list.
+- **Config.** `domain` becomes `origin`, a full https origin
+  (`"www.acme-news.example"` becomes `"https://www.acme-news.example"`).
+  `signingKeyId` becomes `signingKid` and is required. `rotationSecret` becomes
+  `periodKeySecret` (exactly 32 bytes). Issuers move from `render()` into the
+  config, each with `issuerName`, `keyId` and `publicKeyPem`; per-issuer
+  `unlockUrl`, `contentNames` and `jwksUri` are gone.
+- **Render.** `contentItems: [{ contentName, content }]` becomes
+  `items: [{ name, value }]`. Put the article's signed metadata in `data` (see
+  [Data conventions](#data-conventions-for-sesamy)). The result is
+  `{ dcaData, sealedContent, markup }` instead of a manifest.
+- **Share links.** `createShareLinkToken` becomes `createShareGrant`, which
+  mints a standard `dca-share+jwt` grant.
+- **Removed.** The issuer (`createDcaIssuer`) and the low-level JWT, wrap,
+  rotation and AES helpers. Issuers use the DCA reference issuer. Key
+  generation, PEM, base64 and JWKS helpers remain.
+- **Runtime.** Node.js 20 or later.
