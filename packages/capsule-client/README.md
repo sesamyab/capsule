@@ -2,6 +2,13 @@
 
 Browser-side **DCA (Delegated Content Access)** client — parse encrypted pages, call issuer unlock endpoints, and decrypt content.
 
+It reads both page forms:
+
+- **DCA v1** pages, as `@sesamy/capsule-server` 1.0 renders them: a `<script class="dca-data">` carrier and a `<script class="dca-sealed-content">` carrier. These are read with the [DCA reference client](https://github.com/publishlab/delegated-content-access) (v1.0.0-alpha.4), vendored unchanged.
+- **0.10** pages, as `@sesamy/capsule-server` 0.x renders them: a `<script class="dca-manifest">` carrier.
+
+`processPage` detects the form for each root it reads, so one client serves both while publishers migrate. The step-by-step methods (`parsePage`, `unlock`, `decrypt`, `decryptAll`, `unlockWithShareToken`, `parseJsonResponse`) read 0.10 pages only.
+
 ## Installation
 
 ```bash
@@ -24,7 +31,30 @@ if (hasDcaContent()) {
 }
 ```
 
-### Step-by-Step
+### DCA v1 pages
+
+A v1 page does not say where to unlock it, so give the client each issuer's unlock endpoint:
+
+```typescript
+const client = new DcaClient({
+  unlockUrls: { sesamy: "https://issuer.example/dca/unlock" },
+});
+const content = await client.processPage();
+client.renderToPage(content);
+```
+
+One root holds one v1 article: a root with two `dca-data` carriers is refused. On a page with several articles, pass each article element as `root`, to `processPage` and to `renderToPage`:
+
+```typescript
+for (const article of document.querySelectorAll("article[publisher-content-id]")) {
+  const content = await client.processPage({ root: article });
+  client.renderToPage(content, article);
+}
+```
+
+`processPage` opens what keys the client already holds, sends one unlock request to the issuer for the rest, and, when there is a share token, presents it for whatever is still locked (see [Share links on v1 pages](#share-links-on-v1-pages)). It resolves with every item opened or rejects: if the unlock request threw, it rejects with that same error, so an `unlockFn` can attach the issuer's paywall details to it.
+
+### Step-by-Step (0.10 pages)
 
 For more control, use the individual methods:
 
@@ -46,7 +76,7 @@ const html = await client.decrypt(page, "bodytext", keys);
 document.querySelector('[data-dca-content-name="bodytext"]')!.innerHTML = html;
 ```
 
-### Decrypt All Content
+### Decrypt All Content (0.10 pages)
 
 ```typescript
 const page = client.parsePage();
@@ -58,7 +88,7 @@ for (const [contentName, html] of Object.entries(decrypted)) {
 }
 ```
 
-### Share Links
+### Share Links (0.10 pages)
 
 ```typescript
 import { parseShareToken } from "@sesamy/capsule";
@@ -75,7 +105,7 @@ if (shareToken) {
 }
 ```
 
-### JSON API (non-DOM)
+### JSON API (non-DOM, 0.10 pages)
 
 ```typescript
 const res = await fetch("/api/article/123");
@@ -93,11 +123,13 @@ const content = await client.decrypt(page, "bodytext", keys);
 | Option | Type | Default | Description |
 | ------ | ---- | ------- | ----------- |
 | `fetch` | `typeof fetch` | `globalThis.fetch` | Custom fetch function (e.g. for adding auth headers) |
-| `unlockFn` | `(url, body) => Promise<DcaUnlockResponse>` | — | Custom unlock function (replaces fetch-based unlock) |
-| `wrapKeyCache` | `DcaWrapKeyCache \| false` | IndexedDB-backed | Key-value cache for wrapKey reuse across pages. Pass `false` to disable, or supply a custom cache. |
-| `clientBound` | `boolean` | `false` | Enable client-bound transport (RSA-OAEP key wrapping) |
-| `rsaKeySize` | `2048 \| 4096` | `2048` | RSA key size for client-bound transport |
-| `keyDbName` | `string` | `"dca-keys"` | IndexedDB database name for key pair storage |
+| `unlockFn` | `(url, body) => Promise<DcaUnlockResponse>` | — | Custom unlock function (replaces fetch-based unlock). Must throw on a refused unlock. On v1 pages `body` is the v1 unlock request and the resolved value is the issuer's v1 JSON response. |
+| `unlockUrls` | `Record<string, string>` | `{}` | v1 pages: each issuer's unlock endpoint, by issuer name. A v1 page carries none, so without an entry the unlock fails. |
+| `shareFetch` | `typeof fetch` | `globalThis.fetch` | v1 pages: the fetch used only to present a share grant. See [Share links on v1 pages](#share-links-on-v1-pages). |
+| `wrapKeyCache` | `DcaWrapKeyCache \| false` | see [Key retention](#key-retention) | Key retention across pages. Pass `false` to disable, or supply a custom cache. |
+| `clientBound` | `boolean` | `false` | Client-bound transport: RSA-OAEP on 0.10 pages, ECDH P-256 on v1 pages |
+| `rsaKeySize` | `2048 \| 4096` | `2048` | RSA key size for client-bound transport (0.10 pages only) |
+| `keyDbName` | `string` | `"dca-keys"` | IndexedDB database name for the RSA key pair (0.10 pages only) |
 
 ### `client.parsePage(root?)`
 
@@ -159,7 +191,7 @@ const all = await client.decryptAll(page, keys);
 
 ### `client.processPage(options?)`
 
-Convenience method: parse → unlock → decryptAll in one call. Auto-detects the issuer (first key in `manifest.issuers`) and share token (from `?share=` URL parameter).
+Convenience method: parse → unlock → decryptAll in one call. Auto-detects the issuer (first key in `manifest.issuers` on 0.10 pages, the first entry of `issuerData` on v1 pages) and share token (from `?share=` URL parameter). Reads `root` as a v1 page when it contains a `<script class="dca-data">`, otherwise as a 0.10 page.
 
 ```typescript
 const content = await client.processPage();
@@ -175,7 +207,7 @@ const content = await client.processPage({
 
 ### `client.renderToPage(content, root?)`
 
-Injects decrypted content into the DOM. Finds elements with matching `data-dca-content-name` attributes and sets their `innerHTML`. Returns the set of content names that were rendered.
+Injects decrypted content into the DOM. Finds elements with matching `data-dca-content-name` attributes within `root` and sets their `innerHTML`. Returns the set of content names that were rendered. This placement convention is the same for v1 and 0.10 pages: the page carries one placeholder per item, `<div data-dca-content-name="bodytext">…teaser…</div>`, next to the publisher's script carriers. Ad markers (`data-dca-ad`) in the placed content are reported in the `dca:rendered` event either way.
 
 ```typescript
 const content = await client.processPage();
@@ -185,7 +217,7 @@ const rendered = client.renderToPage(content);
 
 ### `DcaClient.hasDcaContent(root?)`
 
-Static method. Returns `true` if the page contains a `<script class="dca-manifest">` element. Also available as a standalone import:
+Static method. Returns `true` if the page contains a `<script class="dca-data">` (v1) or `<script class="dca-manifest">` (0.10) element. Also available as a standalone import:
 
 ```typescript
 import { hasDcaContent } from "@sesamy/capsule";
@@ -212,7 +244,19 @@ Returns the client's RSA-OAEP public key as base64url-encoded SPKI. Generates an
 
 Checks if an RSA key pair already exists in IndexedDB.
 
-## Wrap Key Cache
+## Key Retention
+
+On **v1 pages** the client keeps the period keys the issuer returns, so the next article in the same access group and period opens without an unlock request:
+
+| `wrapKeyCache` | v1 period keys |
+| -------------- | -------------- |
+| omitted | kept in `localStorage`, across page loads (in memory when `clientBound: true`, because client-bound keys are non-extractable handles) |
+| `false` | not kept between `processPage` calls: every call sends an unlock request. Use this when every unlock must reach the issuer, for example to evaluate access policy or count reads. |
+| a custom `DcaWrapKeyCache` | kept in memory for the life of the `DcaClient`. A `DcaWrapKeyCache` cannot hold v1 keys; it applies to 0.10 pages only. |
+
+On **0.10 pages**, `wrapKeyCache` keeps wrapKeys as described below.
+
+### Wrap Key Cache (0.10 pages)
 
 When the issuer returns wrapKeys (instead of direct contentKeys), the client caches them so the next page navigation can decrypt without another unlock call. An IndexedDB-backed cache is enabled by default.
 
@@ -233,9 +277,27 @@ const client = new DcaClient({ wrapKeyCache: false });
 
 Cache keys use the format `dca:wk:{scope}:{kid}` — scoped by `scope` and rotation version (`kid`), so wrapKeys from one unlock are reusable across every article in the same scope and rotation.
 
+## Share Links on v1 Pages
+
+A v1 share link carries a recipient grant (a `dca-share+jwt` token from `createShareGrant` in `@sesamy/capsule-server`). The client finds it as before: the `shareToken` option, else the `?share=` query parameter.
+
+After the ordinary unlock, the client presents the grant for the items that are still locked, as `Authorization: Bearer <token>` to the same issuer endpoint from `unlockUrls`, without credentials. The grant asks for item keys only, never period keys. Issuer and endpoint come from your configuration, never from the token.
+
+The grant request goes through `shareFetch`, never `fetch` or `unlockFn`: a host fetch that adds the reader's own `Authorization` header would replace the grant.
+
+```typescript
+const client = new DcaClient({
+  unlockFn,                         // authenticated unlock for subscribers
+  unlockUrls: { sesamy: "https://issuer.example/dca/unlock" },
+  shareFetch: globalThis.fetch,     // the default
+});
+```
+
 ## Client-Bound Transport
 
-When `clientBound: true`, the client generates an RSA-OAEP key pair stored in IndexedDB (private key is non-extractable). Keys returned by the issuer are wrapped with the client's public key, ensuring they can only be decrypted on the same device.
+On **v1 pages**, `clientBound: true` selects the DCA client-bound ECDH P-256 transport: the client makes one ECDH P-256 key pair per `DcaClient` (private key non-extractable, held in memory) and offers its public key with each unlock request. The issuer must support client-bound delivery; the client refuses keys sent in the clear. `rsaKeySize` and `keyDbName` do not apply.
+
+On **0.10 pages**, when `clientBound: true`, the client generates an RSA-OAEP key pair stored in IndexedDB (private key is non-extractable). Keys returned by the issuer are wrapped with the client's public key, ensuring they can only be decrypted on the same device.
 
 ```typescript
 const client = new DcaClient({
@@ -246,7 +308,9 @@ const client = new DcaClient({
 
 ## Request Format
 
-The unlock request sends `resourceJWT` and `keys` (copied verbatim from `manifest.issuers[issuerName].keys`). Each entry carries a `scope` field that is AAD-bound — the issuer uses it directly for access scope resolution.
+On v1 pages the unlock request is the DCA v1 request (`version`, `issuerName`, `resourceJWT`, `keyId`, `sealed`, and `clientPublicKey` when client-bound), with `additionalBody` merged over it.
+
+On 0.10 pages the unlock request sends `resourceJWT` and `keys` (copied verbatim from `manifest.issuers[issuerName].keys`). Each entry carries a `scope` field that is AAD-bound — the issuer uses it directly for access scope resolution.
 
 ## Types
 
