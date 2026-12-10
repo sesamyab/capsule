@@ -580,6 +580,33 @@ describe("v1 ad lifecycle", () => {
         expect(details).toEqual([{ contentId: "ads-v1-error", stage: "unlock", message: "DCA unlock failed: 403" }]);
     });
 
+    it("error: names the article's contentId when processPage reads the whole document", async () => {
+        const article = await setupArticle("ads-v1-document", [premiumBody]);
+        const onArticle = vi.fn();
+        article.addEventListener("dca:error", onArticle);
+        const reader = client({ unlockFn: vi.fn().mockRejectedValue(new Error("DCA unlock failed: 403")), wrapKeyCache: false });
+
+        const details = await capture("dca:error", () => reader.processPage({ shareToken: null }));
+
+        expect(details).toEqual([{ contentId: "ads-v1-document", stage: "unlock", message: "DCA unlock failed: 403" }]);
+        // Dispatched on the article element, as for 0.10.
+        expect(onArticle).toHaveBeenCalledTimes(1);
+    });
+
+    it("observe() processes and places a v1 article added later", async () => {
+        const reader = client({ unlockFn: issuerUnlockFn({ accessGroups: ["premium"] }), wrapKeyCache: false });
+        const observer = reader.observe(document.body, { shareToken: null });
+        try {
+            const rendered = new Promise((resolve) => document.addEventListener("dca:rendered", resolve, { once: true }));
+            document.body.insertAdjacentHTML("beforeend", await articleMarkup("observed-1", [premiumBody]));
+            await rendered;
+        } finally {
+            observer.disconnect();
+        }
+
+        expect(document.querySelector("[data-dca-content-name]")!.innerHTML).toBe(BODY);
+    });
+
     it("error: dca:error with stage parse on an unreadable carrier", async () => {
         document.body.innerHTML = `<article publisher-content-id="ads-v1-parse"><script class="dca-data" type="application/json">{not json</script></article>`;
         const root = document.querySelector("article")!;
