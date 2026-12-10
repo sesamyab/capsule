@@ -29,7 +29,7 @@ pnpm add @sesamy/capsule-server
 ```typescript
 import { createDcaPublisher } from "@sesamy/capsule-server";
 
-const publisher = createDcaPublisher({
+const publisher = await createDcaPublisher({
     origin: "https://www.acme-news.example",
     signingKeyPem: process.env.PUBLISHER_SIGNING_KEY!,
     signingKid: process.env.PUBLISHER_SIGNING_KID!,
@@ -45,11 +45,7 @@ const publisher = createDcaPublisher({
 
 const { markup } = await publisher.render({
     resourceId: "article-123",
-    data: {
-        entitlementScopes: ["sid:acme-plus-monthly"],
-        paywallUrl: "https://www.acme-news.example/subscribe",
-        resourceUrl: "https://www.acme-news.example/articles/article-123",
-    },
+    data: { entitlementScopes: ["sid:acme-plus-monthly"] },
     items: [
         { name: "bodytext", value: "<p>The full article…</p>", accessGroups: ["premium"] },
     ],
@@ -58,8 +54,9 @@ const { markup } = await publisher.render({
 // Put `markup` in the page; the DCA client finds it there.
 ```
 
-Create the publisher once per process and reuse it. Keys are imported on the
-first `render` or `createShareGrant` call.
+`createDcaPublisher` imports the keys and checks the whole configuration, so
+every configuration or key error rejects it, not a later render. Create the
+publisher once per process and reuse it.
 
 ## Configuration
 
@@ -67,15 +64,13 @@ first `render` or `createShareGrant` call.
 | --- | --- | --- |
 | `origin` | yes | The canonical https origin of your site, exactly as the browser reports it: `https://www.acme-news.example`. No path, no trailing slash. It is signed into every page. |
 | `signingKeyPem` | yes | Your ES256 (ECDSA P-256) private key, PKCS8 PEM. Signs every page and share grant. |
-| `signingKid` | yes | The key id issuers know your signing key by. It becomes the `kid` header of every signed token. |
+| `signingKid` | yes | The key id issuers know your signing key by. It becomes the `kid` header of every page and share grant. |
 | `periodKeySecret` | when any item uses `accessGroups` | 32 random bytes, base64 or base64url. See [Period keys](#period-keys). |
 | `periodMinutes` | no | Period length in minutes. Default `60`. Must divide 1440 and be at least 5. |
 | `issuers` | yes | The issuers you work with. See [Issuers](#issuers). |
 
-Errors in the shape of the options (a missing origin, a bad `periodMinutes`, a
-secret that is not 32 bytes) throw from `createDcaPublisher`. Key errors (a PEM
-that does not import) and a non-canonical origin reject the first `render` or
-`createShareGrant` call.
+The origin must be https. Local development on `http://localhost` is not
+supported by this package; use an https development host.
 
 ## Rendering a page
 
@@ -93,9 +88,9 @@ const { dcaData, sealedContent, markup } = await publisher.render({
 
 - `resourceId` is your stable id for the article.
 - `items` are the protected parts of the page. Each has a `name` (its
-  `contentName`, unique on the page), a `value` (a string, encoded as UTF-8, or
-  bytes), an optional `contentType` (default `text/html`), and optional
-  `accessGroups`.
+  `contentName`, unique on the page), a `value`, and optional `accessGroups`.
+  A string value is encoded as UTF-8 and its `contentType` defaults to
+  `text/html`. A byte value (`Uint8Array`) needs an explicit `contentType`.
 - `data` is signed into the page unchanged. It must be a plain JSON object.
 
 Every render draws a fresh render id and fresh content keys, so the same
@@ -104,13 +99,15 @@ not the inputs.
 
 ### Data conventions for Sesamy
 
-Sesamy's issuer reads these members of `data`. Anything else is passed through.
+Support for these members in Sesamy's issuer is upcoming. When present, the
+publisher checks their form; anything else in `data` is passed through
+unchecked.
 
 | Member | Type | Meaning |
 | --- | --- | --- |
-| `entitlementScopes` | `string[]` | The passes that open this article, for example `["sid:acme-plus-monthly"]`. |
-| `paywallUrl` | `string` | The paywall that applies when the reader has no entitlement. |
-| `resourceUrl` | `string` | The canonical URL of the article. |
+| `entitlementScopes` | `string[]` of non-empty strings | The passes that open this article, for example `["sid:acme-plus-monthly"]`. |
+| `paywallUrl` | absolute https URL | The paywall that applies when the reader has no entitlement. |
+| `resourceUrl` | absolute https URL | The canonical URL of the article. |
 
 Because `data` is signed, a reader cannot change which passes or paywall apply
 to an article.
@@ -131,27 +128,44 @@ page.
 ## Period keys
 
 An item with `accessGroups` also has its content key wrapped under a period
-key for each group: one for the current period and one for the next. An
-issuer that grants a reader the `premium` period key lets that reader's
-browser open every `premium` item rendered in that period, on any page,
-without asking again. Items without `accessGroups` are opened one by one with
-their content keys.
+key for each group. An issuer that grants a reader the `premium` period key
+lets that reader's browser open every `premium` item rendered in that period,
+on any page, without asking again. Items without `accessGroups` are opened one
+by one with their content keys.
 
-Period keys are derived from `periodKeySecret` with the canonical construction
-of the DCA chain-key profile. What that means for you:
+### The construction
 
-- **The secret stays on the publisher.** Issuers never see it. They only
-  receive period keys, sealed to their own key, inside each page.
-- **Every node must have the same secret and the same `periodMinutes`.**
-  Then every server and every render produce the same period key for the same
+So that another implementation (such as the PHP publisher) can produce the
+same keys, the derivation is fixed:
+
+- the canonical construction of the DCA chain-key profile,
+  `dca-construction-chain-keys` (upstream `docs/spec-profile--chain-keys.md`,
+  section 6);
+- the key-derivation secret is the 32 bytes `periodKeySecret` decodes to;
+- `chainsPerDay` is 1: one chain window per UTC day;
+- the period length is `periodMinutes`;
+- a page carries the period keys of the current period and the next one, for
+  each access group on the page.
+
+Only period keys leave the publisher, sealed to each issuer. Chain keys are
+never emitted. The repository's `test-fixtures/sesamy/period-keys-v1.json`
+holds known-answer vectors for this construction.
+
+### Operating the secret
+
+- **One secret per site.** The secret must be unique to your site's origin
+  and never reused for another site (the chain-key profile, section 6.2).
+- **The same secret and `periodMinutes` on every node of that site.** Then
+  every server and every render produce the same period key for the same
   group and period, which is what lets a reader reuse it across pages. Nodes
-  with different secrets produce pages that do not share period keys.
-- **Rotating the secret starts a new generation.** Pages rendered after the
-  change use new period keys. Pages already rendered and cached keep the keys
-  sealed into them and still unlock; readers need one fresh unlock for new
-  pages. Changing `periodMinutes` has the same effect.
-- Guard the secret like a private key: anyone holding it can derive every
-  period key of your site.
+  that disagree produce pages that do not share period keys; nothing breaks,
+  but readers unlock more often.
+- **Changing the secret, `periodMinutes` or `chainsPerDay` starts a new
+  generation.** Pages rendered after the change use new period keys. Pages
+  already rendered and cached keep the keys sealed into them and still
+  unlock; readers need one fresh unlock for new pages.
+- **The secret stays on the publisher.** Issuers never see it. Guard it like
+  a private key: anyone holding it can derive every period key of your site.
 
 Generate one with `npx @sesamy/capsule-server generate-period-secret`.
 
@@ -164,19 +178,42 @@ Each entry in `issuers` is an issuer you work with:
     issuerName: "sesamy",          // the name the issuer operates under
     keyId: "enc-2026-12-10",       // the id of the issuer's opening key
     publicKeyPem: "-----BEGIN PUBLIC KEY-----\n…",
-    algorithm: "ecdh-p256",        // optional: "ecdh-p256" or "rsa-oaep"
+    limits: { maxEntries: 32 },    // optional, see below
 }
 ```
 
 The issuer gives you its public key PEM and `keyId` out of band, and you give
 it your signing public key, your `signingKid` and your `origin`. DCA defines
-no discovery for either direction. Supported issuer keys are ECDH P-256 and
-RSA-OAEP with at least 2048 bits. The algorithm is detected from the PEM when
-you leave it out.
+no discovery for either direction. The issuer's key is ECDH P-256 or RSA-OAEP
+with at least 2048 bits; which one is read from the key itself.
 
 Every issuer receives the content key of every item and the period keys of
-every access group on the page. The issuer decides, per reader, which of them
-to hand out.
+every access group on the page, so each issuer can open every item on its own.
+The issuer decides, per reader, which of them to hand out.
+
+### Page size limits
+
+The browser sends an issuer one unlock request per page, carrying that
+issuer's sealed keys. Issuers cap that request, and the publisher refuses to
+render a page the issuer would refuse. The caps, and their defaults:
+
+| Limit | Default | Counts |
+| --- | --- | --- |
+| `maxEntries` | 16 | sealed keys for this issuer: one per item, plus two per access group (current and next period) |
+| `maxEntriesPerGroup` | 4 | sealed period keys per access group |
+| `maxBodyBytes` | 65536 | the serialized unlock request, in bytes |
+
+With the defaults, a page with one access group can hold 14 protected items.
+To protect more, raise the issuer's `limits`, but only to values that issuer
+accepts: it applies the same caps when it admits the request, and refuses a
+larger one.
+
+### Rotating an issuer's opening key
+
+When an issuer rotates its key, it gives you a new public key under a new
+`keyId`. Switch the issuer entry to the new key; new pages are sealed to it.
+The issuer has to keep the old private key for as long as cached pages sealed
+to the old `keyId` may still be served.
 
 ## Share grants
 
@@ -192,11 +229,15 @@ const token = await publisher.createShareGrant({
 const link = `https://www.acme-news.example/articles/article-123?share=${token}`;
 ```
 
-The token is a `dca-share+jwt` recipient grant, signed with your signing key
-and `signingKid`, with `publisher` set to your `origin`. Optional members are
-`notBefore` (a `Date`), `issuingAuthority` (the `iss` claim) and `audience`
-(the `aud` claim). An issuer that accepts share grants from you verifies them
-with your signing public key.
+The token is a `dca-share+jwt` recipient grant, signed with the same key and
+`signingKid` as your pages, with `publisher` set to your `origin`. Give
+exactly one of `expiresInSeconds` (a positive whole number) or `expiresAt` (a
+future `Date`). Optional members are `notBefore` (a `Date`),
+`issuingAuthority` (the `iss` claim) and `audience` (the `aud` claim).
+
+The issuer must register your `signingKid` for recipient grants as well as for
+pages. It also sets its own maximum grant lifetime and refuses a longer grant
+when the reader tries to unlock with it.
 
 Only call `createShareGrant` after you have decided the requester may share
 this article and these items for this long. Anyone holding the token can read
@@ -243,6 +284,7 @@ Add `--json` for machine-readable output.
 0.x and 1.0 are not compatible: update the client and the issuer together with
 the publisher.
 
+- **Creation.** `createDcaPublisher` is async: `await createDcaPublisher(config)`.
 - **Config.** `domain` becomes `origin`, a full https origin
   (`"www.acme-news.example"` becomes `"https://www.acme-news.example"`).
   `signingKeyId` becomes `signingKid` and is required. `rotationSecret` becomes
@@ -255,7 +297,10 @@ the publisher.
   `{ dcaData, sealedContent, markup }` instead of a manifest.
 - **Share links.** `createShareLinkToken` becomes `createShareGrant`, which
   mints a standard `dca-share+jwt` grant.
-- **Removed.** The issuer (`createDcaIssuer`) and the low-level JWT, wrap,
-  rotation and AES helpers. Issuers use the DCA reference issuer. Key
-  generation, PEM, base64 and JWKS helpers remain.
+- **Removed.** The issuer (`createDcaIssuer`), the issuer-key JWKS helpers
+  (`getActiveIssuerKeys`, `selectActiveKeys`, `resolvePublisherKey`,
+  `selectActivePublisherKeys`), private-key import helpers, and the low-level
+  JWT, wrap, rotation and AES helpers. Issuers use the DCA reference issuer.
+  Key generation, PEM, base64, `fetchJwks`/`refreshJwks` and
+  `buildPublisherJwk`/`buildPublisherJwksDocument` remain.
 - **Runtime.** Node.js 20 or later.

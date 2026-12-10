@@ -263,7 +263,7 @@ describe("resolvePublisherKey", () => {
  */
 async function renderAndUnlock(signer: PublisherBundle): Promise<{ status: number; code?: string }> {
     const issuer = await makeIssuerBundle("iss-1");
-    const publisher = createDcaPublisher({
+    const publisher = await createDcaPublisher({
         origin: PUBLISHER_ORIGIN,
         signingKeyPem: signer.privateKeyPem,
         signingKid: signer.kid,

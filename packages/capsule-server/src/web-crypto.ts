@@ -190,51 +190,6 @@ export async function importEcdhP256PublicKey(key: Uint8Array | string): Promise
     );
 }
 
-/**
- * Import an ECDH P-256 public key from a JWK (RFC 7517).
- */
-export async function importEcdhP256PublicKeyFromJwk(jwk: WebJsonWebKey): Promise<WebCryptoKey> {
-    const crypto = getCrypto();
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    return (crypto.subtle.importKey as any)(
-        "jwk",
-        jwk,
-        { name: "ECDH", namedCurve: "P-256" },
-        true,
-        [],
-    );
-}
-
-/**
- * Import an RSA-OAEP public key from a JWK (RFC 7517).
- */
-export async function importRsaPublicKeyFromJwk(jwk: WebJsonWebKey): Promise<WebCryptoKey> {
-    const crypto = getCrypto();
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    return (crypto.subtle.importKey as any)(
-        "jwk",
-        jwk,
-        { name: "RSA-OAEP", hash: "SHA-256" },
-        false,
-        ["encrypt"],
-    );
-}
-
-/**
- * Import an ECDH P-256 private key from PKCS8 PEM or DER.
- */
-export async function importEcdhP256PrivateKey(key: Uint8Array | string): Promise<WebCryptoKey> {
-    const crypto = getCrypto();
-    const keyData = typeof key === "string" ? parsePem(key) : key;
-    return crypto.subtle.importKey(
-        "pkcs8",
-        keyData,
-        { name: "ECDH", namedCurve: "P-256" },
-        false,
-        ["deriveBits"],
-    );
-}
-
 // ============================================================================
 // ECDSA P-256 Operations (ES256 for DCA JWTs)
 // ============================================================================
@@ -324,22 +279,5 @@ export async function exportP256KeyPairPem(
         privateKeyPem: privateKeyToPem(privDer),
         publicKeyPem: publicKeyToPem(pubDer),
     };
-}
-
-/**
- * Import an RSA-OAEP private key from PKCS8 PEM or DER.
- */
-export async function importRsaPrivateKey(
-    key: Uint8Array | string,
-): Promise<WebCryptoKey> {
-    const crypto = getCrypto();
-    const keyData = typeof key === "string" ? parsePem(key) : key;
-    return crypto.subtle.importKey(
-        "pkcs8",
-        keyData,
-        { name: "RSA-OAEP", hash: "SHA-256" },
-        false,
-        ["decrypt"],
-    );
 }
 

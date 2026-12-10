@@ -8,7 +8,12 @@ import { describe, it, expect, beforeAll } from "vitest";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
-import { createDcaPublisher, type DcaPublisherConfig, type DcaRenderInput } from "../dca-publisher";
+import {
+    createDcaPublisherWithSources,
+    type DcaPublisherConfig,
+    type DcaRenderInput,
+    type DcaTestSources,
+} from "../dca-publisher";
 import {
     canonicalPeriodKey,
     chainInfo,
@@ -44,6 +49,7 @@ const DATA = {
 };
 const BODY = "<p>The council voted 7-2 to rezone the harbour.</p>";
 const SIDEBAR = "<p>The harbour plan goes to a second reading.</p>";
+const FACTBOX = "<p>Votes: 7 for, 2 against.</p>";
 
 let signer: PemPair;
 let ecdhIssuer: PemPair;
@@ -67,9 +73,13 @@ function config(overrides: Partial<DcaPublisherConfig> = {}): DcaPublisherConfig
             { issuerName: "sesamy", keyId: "enc-ecdh", publicKeyPem: ecdhIssuer.publicKeyPem },
             { issuerName: "acme_fallback", keyId: "enc-rsa", publicKeyPem: rsaIssuer.publicKeyPem },
         ],
-        clock,
         ...overrides,
     };
+}
+
+/** A publisher on the fixed test clock (so period labels are known), real random. */
+function publisher(overrides: Partial<DcaPublisherConfig> = {}, sources: DcaTestSources = { clock }) {
+    return createDcaPublisherWithSources(config(overrides), sources);
 }
 
 function input(overrides: Partial<DcaRenderInput> = {}): DcaRenderInput {
@@ -128,7 +138,7 @@ describe("independent spec helpers match the upstream worked vectors", () => {
     it("canonical construction: chain-key primitive vectors, and the one-chain contexts", async () => {
         const path = fileURLToPath(
             new URL(
-                "../../test-fixtures/dca-v1/vectors/v1/profiles/dca-profile-chain-keys/chain-key-primitives.json",
+                "../../../../test-fixtures/dca-v1/vectors/v1/profiles/dca-profile-chain-keys/chain-key-primitives.json",
                 import.meta.url,
             ),
         );
@@ -149,7 +159,7 @@ describe("independent spec helpers match the upstream worked vectors", () => {
 describe("round trip through a base issuer", () => {
     for (const { issuerName, algorithm, opening } of ISSUERS) {
         it(`${issuerName} (${algorithm}): content key and period key routes decrypt independently`, async () => {
-            const { dcaData, sealedContent } = await createDcaPublisher(config()).render(input());
+            const { dcaData, sealedContent } = await (await publisher()).render(input());
             const renderId = dcaData.resource.renderId;
 
             const result = await unlock(dcaData, issuerName, opening(), {
@@ -182,7 +192,7 @@ describe("round trip through a base issuer", () => {
         });
 
         it(`${issuerName}: every item's content key is sealed to it, grouped items included`, async () => {
-            const { dcaData, sealedContent } = await createDcaPublisher(config()).render(input());
+            const { dcaData, sealedContent } = await (await publisher()).render(input());
             const result = await unlock(dcaData, issuerName, opening(), {
                 contentNames: ["bodytext", "sidebar"],
             });
@@ -196,7 +206,7 @@ describe("round trip through a base issuer", () => {
     }
 
     it("the issuer's policy sees the signed data exactly as given", async () => {
-        const { dcaData } = await createDcaPublisher(config()).render(input());
+        const { dcaData } = await (await publisher()).render(input());
         const result = await unlock(dcaData, "sesamy", ecdhOpening, { contentNames: ["sidebar"] });
         const asked = result.asked[0] as any;
         expect(asked.resource.data).toEqual(DATA);
@@ -208,7 +218,7 @@ describe("round trip through a base issuer", () => {
 
     it("byte values and explicit content types pass through; text defaults to text/html", async () => {
         const bytes = new TextEncoder().encode('{"score":"7-2"}');
-        const { dcaData, sealedContent } = await createDcaPublisher(config()).render(
+        const { dcaData, sealedContent } = await (await publisher()).render(
             input({
                 items: [
                     { name: "bodytext", value: BODY },
@@ -228,9 +238,105 @@ describe("round trip through a base issuer", () => {
     });
 });
 
+describe("several access groups on one page", () => {
+    for (const { issuerName, algorithm, opening } of ISSUERS) {
+        it(`${issuerName} (${algorithm}): every group's period keys are sealed to it, returned, and open their items`, async () => {
+            const plaintexts: Record<string, string> = { bodytext: BODY, sidebar: SIDEBAR, factbox: FACTBOX };
+            const { dcaData, sealedContent } = await (await publisher()).render(
+                input({
+                    items: [
+                        { name: "bodytext", value: BODY, accessGroups: ["premium"] },
+                        { name: "sidebar", value: SIDEBAR, accessGroups: ["basic"] },
+                        { name: "factbox", value: FACTBOX, accessGroups: ["premium", "basic"] },
+                    ],
+                }),
+            );
+            const coordinates = ["basic 251023T1400", "basic 251023T1500", "premium 251023T1400", "premium 251023T1500"];
+            for (const block of dcaData.issuerData) {
+                expect(block.sealed.periodKeys!.map((entry) => `${entry.accessGroup} ${entry.period}`).sort()).toEqual(
+                    coordinates,
+                );
+            }
+
+            const result = await unlock(dcaData, issuerName, opening(), { accessGroups: ["premium", "basic"] });
+            expect(result.response.status).toBe(200);
+            const { contentKeys, periodKeys } = issuedKeys(result);
+            expect(contentKeys).toEqual({});
+            expect(Object.keys(periodKeys).sort()).toEqual(coordinates);
+
+            const renderId = dcaData.resource.renderId;
+            const wrapGroups: Record<string, string[]> = {};
+            for (const item of dcaData.contentData) {
+                for (const entry of item.keys!) {
+                    (wrapGroups[item.contentName] ??= []).push(entry.accessGroup);
+                    const contentKey = await unwrapContentKey(
+                        periodKeys[`${entry.accessGroup} ${entry.period}`],
+                        renderId,
+                        item.contentName,
+                        entry.accessGroup,
+                        entry.period,
+                        entry.key,
+                    );
+                    expect(await openContent(contentKey, renderId, item.contentName, sealedContent[item.contentName])).toBe(
+                        plaintexts[item.contentName],
+                    );
+                }
+            }
+            expect(wrapGroups).toEqual({
+                bodytext: ["premium", "premium"],
+                sidebar: ["basic", "basic"],
+                factbox: ["premium", "premium", "basic", "basic"],
+            });
+        });
+    }
+});
+
+describe("per-issuer entry cap", () => {
+    const items = (count: number) =>
+        Array.from({ length: count }, (_, index) => ({ name: `item${index}`, value: `<p>${index}</p>` }));
+    const sesamy = (limits?: { maxEntries: number }) => ({
+        issuers: [
+            { issuerName: "sesamy", keyId: "enc-ecdh", publicKeyPem: ecdhIssuer.publicKeyPem, ...(limits ? { limits } : {}) },
+        ],
+    });
+
+    it("with the default limits, 16 entries render and 17 refuse", async () => {
+        const node = await publisher(sesamy());
+        const { dcaData } = await node.render(input({ items: items(16) }));
+        expect(dcaData.issuerData[0].sealed.contentKeys).toHaveLength(16);
+        await expect(node.render(input({ items: items(17) }))).rejects.toThrow(/exceeds maxEntries/);
+        // One item plus two period keys per group count too: 14 items and one group is 16.
+        await expect(
+            node.render(input({ items: [...items(13), { name: "bodytext", value: BODY, accessGroups: ["premium"] }] })),
+        ).resolves.toBeDefined();
+        await expect(
+            node.render(input({ items: [...items(14), { name: "bodytext", value: BODY, accessGroups: ["premium"] }] })),
+        ).rejects.toThrow(/exceeds maxEntries/);
+    });
+
+    it("a raised limit renders 17, and only an issuer accepting the same limit opens them", async () => {
+        const { dcaData, sealedContent } = await (await publisher(sesamy({ maxEntries: 17 }))).render(
+            input({ items: items(17) }),
+        );
+        const grant = { contentNames: items(17).map((item) => item.name) };
+        const ask = (issuerLimits?: { maxEntries: number }) =>
+            unlockWith({ dcaData, issuerName: "sesamy", publisherPublicKey: signer.publicKeyPem, kid: KID, openingKey: ecdhOpening, grant, issuerLimits });
+
+        const refused = await ask();
+        expect(refused.response.status).not.toBe(200);
+        expect(refused.code).toBe("too_many_entries");
+
+        const opened = await ask({ maxEntries: 17 });
+        expect(opened.response.status).toBe(200);
+        const { contentKeys } = issuedKeys(opened);
+        expect(Object.keys(contentKeys)).toHaveLength(17);
+        expect(await openContent(contentKeys.item16, dcaData.resource.renderId, "item16", sealedContent.item16)).toBe("<p>16</p>");
+    });
+});
+
 describe("output carries base members only", () => {
     it("no chain keys, geometry, unlockUrl or item aad/nonce; the resourceJWT is the base form", async () => {
-        const { dcaData, markup, sealedContent } = await createDcaPublisher(config()).render(input());
+        const { dcaData, markup, sealedContent } = await (await publisher()).render(input());
         expect(dcaData.version).toBe("1");
         expect(Object.keys(dcaData).sort()).toEqual(["contentData", "issuerData", "resource", "resourceJWT", "version"]);
         expect("periodGeometry" in dcaData).toBe(false);
@@ -265,7 +371,7 @@ describe("output carries base members only", () => {
     });
 
     it("an issuer with nothing on the page still gets a block per configured issuer", async () => {
-        const { dcaData } = await createDcaPublisher(config({ periodKeySecret: undefined })).render(
+        const { dcaData } = await (await publisher({ periodKeySecret: undefined })).render(
             input({ items: [{ name: "sidebar", value: SIDEBAR }] }),
         );
         expect(dcaData.issuerData.map((block) => block.issuerName)).toEqual(["sesamy", "acme_fallback"]);
@@ -278,7 +384,7 @@ describe("output carries base members only", () => {
 
 describe("period keys are the canonical construction over periodKeySecret", () => {
     it("hourly: the issued period keys equal canonical periodKey[t] (chainsPerDay 1, periodMinutes 60)", async () => {
-        const { dcaData } = await createDcaPublisher(config()).render(input());
+        const { dcaData } = await (await publisher()).render(input());
         const secret = fromB64u(SECRET);
         expect(await periodKeysFrom(dcaData)).toEqual({
             "251023T1400": toHex(await canonicalPeriodKey(secret, "premium", { chainsPerDay: 1, periodMinutes: 60 }, "251023T1400")),
@@ -287,7 +393,7 @@ describe("period keys are the canonical construction over periodKeySecret", () =
     });
 
     it("periodMinutes 15: labels and keys follow the configured period", async () => {
-        const { dcaData } = await createDcaPublisher(config({ periodMinutes: 15 })).render(input());
+        const { dcaData } = await (await publisher({ periodMinutes: 15 })).render(input());
         const secret = fromB64u(SECRET);
         expect(await periodKeysFrom(dcaData)).toEqual({
             "251023T1415": toHex(await canonicalPeriodKey(secret, "premium", { chainsPerDay: 1, periodMinutes: 15 }, "251023T1415")),
@@ -296,7 +402,7 @@ describe("period keys are the canonical construction over periodKeySecret", () =
     });
 
     it("the RSA issuer gets the same period keys as the ECDH issuer", async () => {
-        const { dcaData } = await createDcaPublisher(config()).render(input());
+        const { dcaData } = await (await publisher()).render(input());
         expect(await periodKeysFrom(dcaData, "premium", { issuerName: "acme_fallback", opening: rsaOpening })).toEqual(
             await periodKeysFrom(dcaData),
         );
@@ -305,25 +411,25 @@ describe("period keys are the canonical construction over periodKeySecret", () =
 
 describe("multi-node determinism", () => {
     it("two publishers with the same secret derive identical period keys", async () => {
-        const nodeA = await createDcaPublisher(config()).render(input());
-        const nodeB = await createDcaPublisher(config()).render(input());
+        const nodeA = await (await publisher()).render(input());
+        const nodeB = await (await publisher()).render(input());
         expect(nodeA.dcaData.resource.renderId).not.toBe(nodeB.dcaData.resource.renderId);
         expect(await periodKeysFrom(nodeB.dcaData)).toEqual(await periodKeysFrom(nodeA.dcaData));
     });
 
     it("a different secret, group or period gives different period keys", async () => {
-        const base = await periodKeysFrom((await createDcaPublisher(config()).render(input())).dcaData);
+        const base = await periodKeysFrom((await (await publisher()).render(input())).dcaData);
 
         const otherSecret = toB64u(new Uint8Array(32).fill(0x2b));
         const rotated = await periodKeysFrom(
-            (await createDcaPublisher(config({ periodKeySecret: otherSecret })).render(input())).dcaData,
+            (await (await publisher({ periodKeySecret: otherSecret })).render(input())).dcaData,
         );
         expect(Object.keys(rotated)).toEqual(Object.keys(base));
         for (const t of Object.keys(base)) expect(rotated[t]).not.toBe(base[t]);
 
         const basic = await periodKeysFrom(
             (
-                await createDcaPublisher(config()).render(
+                await (await publisher()).render(
                     input({ items: [{ name: "bodytext", value: BODY, accessGroups: ["basic"] }] }),
                 )
             ).dcaData,
@@ -334,7 +440,7 @@ describe("multi-node determinism", () => {
 
         const later = new Date(NOW.getTime() + 60 * 60 * 1000);
         const nextHour = await periodKeysFrom(
-            (await createDcaPublisher(config({ clock: { now: () => later } })).render(input())).dcaData,
+            (await (await publisher({}, { clock: { now: () => later } })).render(input())).dcaData,
         );
         expect(Object.keys(nextHour)).toEqual(["251023T1500", "251023T1600"]);
         expect(nextHour["251023T1500"]).toBe(base["251023T1500"]);
@@ -343,9 +449,9 @@ describe("multi-node determinism", () => {
     });
 
     it("every render draws a fresh renderId and fresh content keys", async () => {
-        const publisher = createDcaPublisher(config());
+        const node = await publisher();
         const contentKeysOf = async () => {
-            const { dcaData } = await publisher.render(input());
+            const { dcaData } = await node.render(input());
             const result = await unlock(dcaData, "sesamy", ecdhOpening, { contentNames: ["bodytext", "sidebar"] });
             const { contentKeys } = issuedKeys(result);
             return { renderId: dcaData.resource.renderId, bodytext: toHex(contentKeys.bodytext), sidebar: toHex(contentKeys.sidebar) };
@@ -362,7 +468,7 @@ describe("multi-node determinism", () => {
 describe("isolation between issuers", () => {
     it("a page sealed for issuer A's key does not open with issuer B's private key", async () => {
         const other = await ecdhPair();
-        const { dcaData } = await createDcaPublisher(config()).render(input());
+        const { dcaData } = await (await publisher()).render(input());
 
         // B's private key presented under A's name and keyId: the envelopes fail to open.
         const wrongKey = await unlock(dcaData, "sesamy", { ...ecdhOpening, privateKeyPem: other.privateKeyPem }, {
@@ -388,8 +494,8 @@ describe("isolation between issuers", () => {
     });
 
     it("a page for issuer A carries no block for an issuer it was not configured with", async () => {
-        const { dcaData } = await createDcaPublisher(
-            config({ issuers: [{ issuerName: "sesamy", keyId: "enc-ecdh", publicKeyPem: ecdhIssuer.publicKeyPem }] }),
+        const { dcaData } = await (
+            await publisher({ issuers: [{ issuerName: "sesamy", keyId: "enc-ecdh", publicKeyPem: ecdhIssuer.publicKeyPem }] })
         ).render(input());
         expect(dcaData.issuerData.map((block) => block.issuerName)).toEqual(["sesamy"]);
         await expect(

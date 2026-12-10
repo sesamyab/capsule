@@ -10,7 +10,6 @@ export default tseslint.config(
       "node_modules/**",
       "src/vendor/**",
       "test-vendor/**",
-      "test-fixtures/**",
     ],
   },
   {

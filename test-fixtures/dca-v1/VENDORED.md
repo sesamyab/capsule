@@ -14,4 +14,6 @@ Sesamy-owned note (upstream already has a `README.md` at this level).
 
 Do not edit these files. To update, copy the same paths from a newer upstream
 commit over this folder, update the commit above, and run
-`pnpm --filter @sesamy/capsule-server test`.
+`pnpm --filter @sesamy/capsule-server test`. They sit at the repository root
+so every Capsule implementation (the JS publisher, and the PHP port next) can
+test against the same copy.

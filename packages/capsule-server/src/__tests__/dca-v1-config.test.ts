@@ -1,8 +1,7 @@
 /**
- * createDcaPublisher configuration and render input validation. Structural
- * errors throw at createDcaPublisher; key material is imported, and the
- * reference publisher built, at first use, so key and origin errors reject
- * the first render or share grant.
+ * createDcaPublisher configuration and render input validation. Every
+ * configuration and key error rejects createDcaPublisher; render input errors
+ * reject render. Most refusals are the reference publisher's own.
  */
 
 import { describe, it, expect, beforeAll } from "vitest";
@@ -32,134 +31,165 @@ function config(overrides: Partial<DcaPublisherConfig> = {}): DcaPublisherConfig
 
 const ITEM = { name: "bodytext", value: "<p>x</p>" };
 
-function render(cfg: DcaPublisherConfig, items: any[] = [ITEM], ...data: any[]) {
-    return createDcaPublisher(cfg).render({ resourceId: "article-123", data: data.length ? data[0] : {}, items });
+async function render(cfg: DcaPublisherConfig, items: any[] = [ITEM], ...data: any[]) {
+    return (await createDcaPublisher(cfg)).render({ resourceId: "article-123", data: data.length ? data[0] : {}, items });
 }
 
-describe("createDcaPublisher refuses a bad configuration up front", () => {
-    it("origin, signing key and kid are required", () => {
-        expect(() => createDcaPublisher(config({ origin: undefined as any }))).toThrow(/origin is required/);
-        expect(() => createDcaPublisher(config({ origin: "" }))).toThrow(/origin is required/);
-        expect(() => createDcaPublisher(config({ signingKeyPem: undefined as any }))).toThrow(/signingKeyPem is required/);
-        expect(() => createDcaPublisher(config({ signingKid: "" }))).toThrow(/signingKid is required/);
-        expect(() => createDcaPublisher(undefined as any)).toThrow(/configuration object/);
-    });
-
-    it("periodMinutes must divide one UTC day", () => {
-        for (const periodMinutes of [0, -60, 7, 90.5, 1441, Number.NaN]) {
-            expect(() => createDcaPublisher(config({ periodMinutes })), String(periodMinutes)).toThrow(
-                /periodMinutes must be a whole number of minutes that divides 1440/,
-            );
-        }
-        for (const periodMinutes of [5, 15, 30, 60, 120, 1440]) {
-            expect(() => createDcaPublisher(config({ periodMinutes }))).not.toThrow();
-        }
-    });
-
-    it("a period shorter than 5 minutes is refused by the canonical construction (at most 288 per day)", () => {
-        expect(() => createDcaPublisher(config({ periodMinutes: 4 }))).toThrow(/288 positions/);
-        expect(() => createDcaPublisher(config({ periodMinutes: 4, periodKeySecret: undefined }))).not.toThrow();
-    });
-
-    it("periodKeySecret must decode to exactly 32 bytes", () => {
-        expect(() => createDcaPublisher(config({ periodKeySecret: toB64u(new Uint8Array(31)) }))).toThrow(
-            /exactly 32 bytes, got 31/,
-        );
-        expect(() => createDcaPublisher(config({ periodKeySecret: toB64u(new Uint8Array(16)) }))).toThrow(
-            /exactly 32 bytes, got 16/,
-        );
-        expect(() => createDcaPublisher(config({ periodKeySecret: toB64u(new Uint8Array(33)) }))).toThrow(
-            /exactly 32 bytes, got 33/,
-        );
-        expect(() => createDcaPublisher(config({ periodKeySecret: "" }))).toThrow(/base64 or base64url/);
-        expect(() => createDcaPublisher(config({ periodKeySecret: "not a secret!" }))).toThrow(/base64 or base64url/);
-    });
-
-    it("issuers must be listed, each with name, keyId, PEM and a supported algorithm", () => {
-        expect(() => createDcaPublisher(config({ issuers: [] }))).toThrow(/at least one issuer/);
-        expect(() =>
-            createDcaPublisher(config({ issuers: [{ issuerName: "sesamy", keyId: "", publicKeyPem: issuer.publicKeyPem }] })),
-        ).toThrow(/issuerName, keyId and publicKeyPem/);
-        expect(() =>
-            createDcaPublisher(
-                config({
-                    issuers: [{ issuerName: "sesamy", keyId: "k", publicKeyPem: issuer.publicKeyPem, algorithm: "ed25519" as any }],
-                }),
-            ),
-        ).toThrow(/"ecdh-p256" or "rsa-oaep"/);
-    });
-});
-
-describe("key material and origin are checked at first use", () => {
-    it("a non-https or non-canonical origin refuses (no development profile)", async () => {
+describe("createDcaPublisher refuses a bad configuration", () => {
+    it("the origin must be the canonical https origin (no development profile)", async () => {
         for (const origin of [
+            undefined,
+            "",
             "http://www.acme-news.example",
             "http://localhost:3000",
             "https://www.acme-news.example/",
             "https://www.acme-news.example/articles",
             "www.acme-news.example",
         ]) {
-            await expect(render(config({ origin })), origin).rejects.toThrow(/canonical https publisher context origin/);
-            await expect(
-                createDcaPublisher(config({ origin })).createShareGrant({
-                    resourceId: "article-123",
-                    contentNames: ["bodytext"],
-                    expiresInSeconds: 60,
-                }),
-            ).rejects.toThrow(/canonical https/);
+            await expect(createDcaPublisher(config({ origin: origin as any })), String(origin)).rejects.toThrow(
+                /canonical https publisher context origin/,
+            );
         }
     });
 
-    it("a signing key that is not an ES256 PKCS8 private key refuses", async () => {
-        await expect(render(config({ signingKeyPem: "-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----" }))).rejects.toThrow(
+    it("the signing key must be an ES256 PKCS8 private key, and the kid is required", async () => {
+        for (const signingKeyPem of [
+            undefined,
+            "-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----",
+            "not a pem",
+        ]) {
+            await expect(createDcaPublisher(config({ signingKeyPem: signingKeyPem as any }))).rejects.toThrow(
+                /signingKeyPem is not an ES256/,
+            );
+        }
+        await expect(createDcaPublisher(config({ signingKeyPem: signer.publicKeyPem }))).rejects.toThrow(
             /signingKeyPem is not an ES256/,
         );
-        await expect(render(config({ signingKeyPem: signer.publicKeyPem }))).rejects.toThrow(/signingKeyPem is not an ES256/);
+        await expect(createDcaPublisher(config({ signingKid: "" }))).rejects.toThrow(/signingKid is required/);
+        await expect(createDcaPublisher(config({ signingKid: undefined as any }))).rejects.toThrow(
+            /signingKid is required/,
+        );
+        await expect(createDcaPublisher(undefined as any)).rejects.toThrow(/configuration object/);
     });
 
-    it("an issuer key that is not ECDH P-256 or RSA-OAEP 2048+ refuses", async () => {
+    it("periodMinutes must divide one UTC day", async () => {
+        for (const periodMinutes of [0, -60, 7, 90.5, 1441, Number.NaN]) {
+            await expect(createDcaPublisher(config({ periodMinutes })), String(periodMinutes)).rejects.toThrow(
+                /periodMinutes is a positive divisor of 1440/,
+            );
+            await expect(
+                createDcaPublisher(config({ periodMinutes, periodKeySecret: undefined })),
+                String(periodMinutes),
+            ).rejects.toThrow(/period length must/);
+        }
+        for (const periodMinutes of [5, 15, 30, 60, 120, 1440]) {
+            await expect(createDcaPublisher(config({ periodMinutes }))).resolves.toBeDefined();
+        }
+    });
+
+    it("a period shorter than 5 minutes is refused by the canonical construction (at most 288 per day)", async () => {
+        await expect(createDcaPublisher(config({ periodMinutes: 4 }))).rejects.toThrow(/288 positions/);
+        await expect(createDcaPublisher(config({ periodMinutes: 4, periodKeySecret: undefined }))).resolves.toBeDefined();
+    });
+
+    it("periodKeySecret must decode to exactly 32 bytes", async () => {
+        for (const length of [16, 31, 33]) {
+            await expect(
+                createDcaPublisher(config({ periodKeySecret: toB64u(new Uint8Array(length)) })),
+            ).rejects.toThrow(new RegExp(`periodKeySecret must decode to exactly 32 bytes, got ${length}`));
+        }
+        await expect(createDcaPublisher(config({ periodKeySecret: "" }))).rejects.toThrow(/base64 or base64url/);
+        await expect(createDcaPublisher(config({ periodKeySecret: "not a secret!" }))).rejects.toThrow(
+            /base64 or base64url/,
+        );
+    });
+
+    it("issuers must be listed, each with a name, a keyId and a supported public key", async () => {
         const p384 = await ecdhPair("P-384");
         const rsa1024 = await rsaPair(1024);
         const rsa2048 = await rsaPair(2048);
-        const withIssuer = (publicKeyPem: string, algorithm?: "ecdh-p256" | "rsa-oaep") =>
-            config({ issuers: [{ issuerName: "sesamy", keyId: "k", publicKeyPem, ...(algorithm ? { algorithm } : {}) }] });
+        const withIssuer = (fields: Record<string, unknown>) =>
+            config({ issuers: [{ issuerName: "sesamy", keyId: "k", publicKeyPem: issuer.publicKeyPem, ...fields }] });
 
-        await expect(render(withIssuer("-----BEGIN PUBLIC KEY-----\nAAAA\n-----END PUBLIC KEY-----"))).rejects.toThrow(
-            /publicKeyPem is not an ecdh-p256 or rsa-oaep SPKI public key/,
+        await expect(createDcaPublisher(config({ issuers: [] }))).rejects.toThrow(/at least one issuer/);
+        await expect(createDcaPublisher(withIssuer({ keyId: "" }))).rejects.toThrow(/keyId/);
+        await expect(createDcaPublisher(withIssuer({ issuerName: "Not A Name" }))).rejects.toThrow();
+        for (const publicKeyPem of [
+            "-----BEGIN PUBLIC KEY-----\nAAAA\n-----END PUBLIC KEY-----",
+            p384.publicKeyPem,
+            signer.privateKeyPem,
+        ]) {
+            await expect(createDcaPublisher(withIssuer({ publicKeyPem }))).rejects.toThrow(
+                /publicKeyPem is not an ECDH P-256 or RSA SPKI public key/,
+            );
+        }
+        await expect(createDcaPublisher(withIssuer({ publicKeyPem: undefined }))).rejects.toThrow(/publicKeyPem/);
+        await expect(createDcaPublisher(withIssuer({ limits: { maxEntries: 0 } }))).rejects.toThrow(
+            /invalid issuer request limit maxEntries/,
         );
-        await expect(render(withIssuer(p384.publicKeyPem))).rejects.toThrow(/publicKeyPem is not an/);
-        await expect(render(withIssuer(rsa1024.publicKeyPem))).rejects.toThrow(/2048/);
-        await expect(render(withIssuer(rsa2048.publicKeyPem, "ecdh-p256"))).rejects.toThrow(
-            /publicKeyPem is not an ecdh-p256 SPKI public key/,
+        await expect(createDcaPublisher(withIssuer({ limits: { maxItems: 20 } }))).rejects.toThrow(
+            /invalid issuer request limit maxItems/,
         );
-        await expect(render(withIssuer(issuer.publicKeyPem, "rsa-oaep"))).rejects.toThrow(
-            /publicKeyPem is not an rsa-oaep SPKI public key/,
-        );
-        await expect(render(withIssuer(rsa2048.publicKeyPem))).resolves.toBeDefined();
+        // RSA below 2048 bits is refused when the first key is sealed to it.
+        await expect(render(withIssuer({ publicKeyPem: rsa1024.publicKeyPem }))).rejects.toThrow(/2048/);
+        await expect(render(withIssuer({ publicKeyPem: rsa2048.publicKeyPem }))).resolves.toBeDefined();
     });
 });
 
 describe("render input", () => {
-    it("accessGroups without a periodKeySecret refuses", async () => {
+    it("accessGroups without a periodKeySecret are refused by the reference", async () => {
         await expect(
             render(config({ periodKeySecret: undefined }), [{ ...ITEM, accessGroups: ["premium"] }]),
-        ).rejects.toThrow(/names accessGroups, which needs a periodKeySecret/);
+        ).rejects.toThrow(/names accessGroups, and this publisher holds no periodKeySupply/);
         await expect(render(config({ periodKeySecret: undefined }), [{ ...ITEM, accessGroups: [] }])).resolves.toBeDefined();
     });
 
     it("data must be a plain JSON object", async () => {
-        for (const data of [undefined, null, [], "x", 1, new Date(), new (class Article {})()]) {
-            await expect(render(config(), [ITEM], data), String(data)).rejects.toThrow(/data must be a plain JSON object/);
+        for (const data of [undefined, null, [], "x", 1, new Date(), new (class Article {})(), { bad: () => 1 }, { bad: Number.NaN }]) {
+            await expect(render(config(), [ITEM], data), String(data)).rejects.toThrow(
+                /resource data is a non-array plain JSON object/,
+            );
         }
-        await expect(render(config(), [ITEM], { bad: () => 1 })).rejects.toThrow();
-        await expect(render(config(), [ITEM], { bad: Number.NaN })).rejects.toThrow();
         await expect(render(config(), [ITEM], Object.create(null))).resolves.toBeDefined();
     });
 
-    it("an item member the publisher does not know refuses, so a typo cannot drop a group", async () => {
+    it("the Sesamy data members are checked when present; other members pass through", async () => {
+        for (const entitlementScopes of ["sid:acme-plus-monthly", [""], [1], [null], {}]) {
+            await expect(render(config(), [ITEM], { entitlementScopes })).rejects.toThrow(
+                /data.entitlementScopes must be a list of non-empty strings/,
+            );
+        }
+        for (const member of ["paywallUrl", "resourceUrl"]) {
+            for (const value of ["/subscribe", "http://www.acme-news.example/subscribe", "acme", 1, ["https://x.example"]]) {
+                await expect(render(config(), [ITEM], { [member]: value }), `${member}=${value}`).rejects.toThrow(
+                    new RegExp(`data.${member} must be an absolute https URL`),
+                );
+            }
+        }
+        const data = {
+            entitlementScopes: [],
+            paywallUrl: "https://www.acme-news.example/subscribe",
+            resourceUrl: "https://www.acme-news.example/articles/article-123",
+            section: "/politics",
+        };
+        const { dcaData } = await render(config(), [ITEM], data);
+        expect(dcaData.resource.data).toEqual(data);
+    });
+
+    it("an item member the reference does not know refuses, so a typo cannot drop a group", async () => {
         await expect(render(config(), [{ ...ITEM, accessGroup: ["premium"] }])).rejects.toThrow(
-            /item "bodytext" has no member accessGroup/,
+            /a render item has no accessGroup/,
         );
+    });
+
+    it("byte values need a contentType; text defaults to text/html", async () => {
+        const bytes = new TextEncoder().encode("{}");
+        await expect(render(config(), [{ name: "scores", value: bytes }])).rejects.toThrow(/contentType/);
+        const { dcaData } = await render(config(), [
+            { name: "scores", value: bytes, contentType: "application/json" },
+            ITEM,
+        ]);
+        expect(dcaData.contentData.map((item) => item.contentType)).toEqual(["application/json", "text/html"]);
     });
 
     it("a base64 secret and its base64url spelling derive the same period keys", async () => {

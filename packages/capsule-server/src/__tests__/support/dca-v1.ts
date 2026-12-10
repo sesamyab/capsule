@@ -260,6 +260,8 @@ export async function unlockWith(input: {
     kid: string;
     openingKey: OpeningKey;
     grant: Grant;
+    /** The issuer's admission caps; the reference defaults when omitted. */
+    issuerLimits?: { maxEntries?: number; maxEntriesPerGroup?: number; maxBodyBytes?: number };
 }): Promise<EndpointResult & { asked: unknown[] }> {
     const asked: unknown[] = [];
     const accessPolicy: AccessPolicy = {
@@ -280,6 +282,7 @@ export async function unlockWith(input: {
         operatingIssuerNames: [input.issuerName],
         accessPolicy,
         periodKeyInput: true,
+        ...(input.issuerLimits ? { limits: input.issuerLimits } : {}),
     });
     const privateKey = await openingPrivateKey(input.openingKey.algorithm, input.openingKey.privateKeyPem);
     const result = await endpoint.handleDocument(unlockRequest(input.dcaData, input.issuerName), {
@@ -390,7 +393,7 @@ export async function canonicalPeriodKey(
 }
 
 // ---------------------------------------------------------------------------
-// Upstream fixture files (test-fixtures/dca-v1), with the bridge's tagged
+// Upstream fixture files (repository root test-fixtures/dca-v1), with the bridge's tagged
 // values decoded: Uint8Array, Date and Record.
 // ---------------------------------------------------------------------------
 

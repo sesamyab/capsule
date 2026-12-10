@@ -1,10 +1,11 @@
 /**
- * Replays the upstream Sealer factory records (test-fixtures/dca-v1/fixtures/v1/
+ * Replays the upstream Sealer factory records (repository root test-fixtures/dca-v1/fixtures/v1/
  * reference/protocol-regressions/seal-factory-*.json) twice:
  *
  * - through the vendored reference publisher entry, with the record's fixed
  *   period keys, so a change to the vendored bytes or a wrong .d.ts shows up;
- * - through createDcaPublisher with the test clock and random stream. The
+ * - through createDcaPublisher (its internal test-sources factory) with the
+ *   test clock and random stream. The
  *   content-key-only record routes through unchanged. The period-key records
  *   fix random period keys, which the wrapper cannot express: it derives them
  *   canonically from periodKeySecret. Those two replay with a fixed secret and
@@ -24,7 +25,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
 import { createPublisher, type IssuerConfig, type Render } from "../vendor/dca/integration-publisher/createPublisher.js";
-import { createDcaPublisher } from "../dca-publisher";
+import { createDcaPublisherWithSources } from "../dca-publisher";
 import {
     importEcdhP256PublicKey,
     importEcdsaP256PrivateKey,
@@ -48,7 +49,7 @@ import {
 } from "./support/dca-v1";
 
 const FIXTURE_DIR = fileURLToPath(
-    new URL("../../test-fixtures/dca-v1/fixtures/v1/reference/protocol-regressions/", import.meta.url),
+    new URL("../../../../test-fixtures/dca-v1/fixtures/v1/reference/protocol-regressions/", import.meta.url),
 );
 
 function loadRecord(name: string): any {
@@ -251,20 +252,20 @@ describe("upstream Sealer factory records through createDcaPublisher", () => {
             const { setup } = record.input;
             const withPeriodKeys = setup.fixedPeriodKeys !== undefined;
             const random = streamRandom(setup.randomStream);
-            const publisher = createDcaPublisher({
-                origin: setup.origin,
-                signingKeyPem: setup.testKeyDocuments.signingKeys[setup.signingKid],
-                signingKid: setup.signingKid,
-                ...(withPeriodKeys ? { periodKeySecret: toB64u(periodKeySecret) } : {}),
-                issuers: setup.issuers.map((issuer: any) => ({
-                    issuerName: issuer.issuerName,
-                    keyId: issuer.keyId,
-                    algorithm: issuer.algorithm,
-                    publicKeyPem: setup.testKeyDocuments.issuerPublicKeys[issuer.keyId],
-                })),
-                clock: { now: () => new Date(setup.fixedInstant.getTime()) },
-                random,
-            });
+            const publisher = await createDcaPublisherWithSources(
+                {
+                    origin: setup.origin,
+                    signingKeyPem: setup.testKeyDocuments.signingKeys[setup.signingKid],
+                    signingKid: setup.signingKid,
+                    ...(withPeriodKeys ? { periodKeySecret: toB64u(periodKeySecret) } : {}),
+                    issuers: setup.issuers.map((issuer: any) => ({
+                        issuerName: issuer.issuerName,
+                        keyId: issuer.keyId,
+                        publicKeyPem: setup.testKeyDocuments.issuerPublicKeys[issuer.keyId],
+                    })),
+                },
+                { clock: { now: () => new Date(setup.fixedInstant.getTime()) }, random },
+            );
             const rendered = await publisher.render(renderOf(record));
             await checkRender(record, rendered, random.consumed(), (group, t) =>
                 canonicalPeriodKey(periodKeySecret, group, { chainsPerDay: 1, periodMinutes: 60 }, t),
@@ -275,19 +276,20 @@ describe("upstream Sealer factory records through createDcaPublisher", () => {
     it("infers each issuer's algorithm from its PEM", async () => {
         const record = loadRecord("seal-factory-mixed-issuers");
         const { setup } = record.input;
-        const publisher = createDcaPublisher({
-            origin: setup.origin,
-            signingKeyPem: setup.testKeyDocuments.signingKeys[setup.signingKid],
-            signingKid: setup.signingKid,
-            periodKeySecret: toB64u(periodKeySecret),
-            issuers: setup.issuers.map((issuer: any) => ({
-                issuerName: issuer.issuerName,
-                keyId: issuer.keyId,
-                publicKeyPem: setup.testKeyDocuments.issuerPublicKeys[issuer.keyId],
-            })),
-            clock: { now: () => new Date(setup.fixedInstant.getTime()) },
-            random: streamRandom(setup.randomStream),
-        });
+        const publisher = await createDcaPublisherWithSources(
+            {
+                origin: setup.origin,
+                signingKeyPem: setup.testKeyDocuments.signingKeys[setup.signingKid],
+                signingKid: setup.signingKid,
+                periodKeySecret: toB64u(periodKeySecret),
+                issuers: setup.issuers.map((issuer: any) => ({
+                    issuerName: issuer.issuerName,
+                    keyId: issuer.keyId,
+                    publicKeyPem: setup.testKeyDocuments.issuerPublicKeys[issuer.keyId],
+                })),
+            },
+            { clock: { now: () => new Date(setup.fixedInstant.getTime()) }, random: streamRandom(setup.randomStream) },
+        );
         const { dcaData } = await publisher.render(renderOf(record));
         // An RSA envelope is the modulus width, an ECDH one 97 bytes.
         const widths = dcaData.issuerData.map(

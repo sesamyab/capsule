@@ -6,7 +6,7 @@
 
 import { describe, it, expect, beforeAll } from "vitest";
 
-import { createDcaPublisher, type DcaShareGrantInput } from "../dca-publisher";
+import { createDcaPublisherWithSources, type DcaShareGrantInput } from "../dca-publisher";
 import { verifySignedRecipientGrant } from "../vendor/dca/extensions/recipient-grant/signedGrant.js";
 import { decodeJwt, ecdhPair, ecdsaPair, ecdsaPublicKey, toB64u, utf8, type PemPair } from "./support/dca-v1";
 
@@ -23,17 +23,19 @@ beforeAll(async () => {
 });
 
 function publisher(signingKeyPem = signer.privateKeyPem) {
-    return createDcaPublisher({
-        origin: ORIGIN,
-        signingKeyPem,
-        signingKid: KID,
-        issuers: [{ issuerName: "sesamy", keyId: "enc-1", publicKeyPem: issuer.publicKeyPem }],
-        clock: { now: () => new Date(NOW.getTime()) },
-    });
+    return createDcaPublisherWithSources(
+        {
+            origin: ORIGIN,
+            signingKeyPem,
+            signingKid: KID,
+            issuers: [{ issuerName: "sesamy", keyId: "enc-1", publicKeyPem: issuer.publicKeyPem }],
+        },
+        { clock: { now: () => new Date(NOW.getTime()) } },
+    );
 }
 
-function mint(overrides: Partial<DcaShareGrantInput> = {}) {
-    return publisher().createShareGrant({
+async function mint(overrides: Partial<DcaShareGrantInput> = {}) {
+    return (await publisher()).createShareGrant({
         resourceId: "article-123",
         contentNames: ["bodytext"],
         expiresInSeconds: 3600,
@@ -134,7 +136,7 @@ describe("createShareGrant", () => {
 
     it("a grant signed with another key does not verify under the publisher's key", async () => {
         const other = await ecdsaPair();
-        const token = await publisher(other.privateKeyPem).createShareGrant({
+        const token = await (await publisher(other.privateKeyPem)).createShareGrant({
             resourceId: "article-123",
             contentNames: ["bodytext"],
             expiresInSeconds: 3600,
@@ -146,7 +148,16 @@ describe("createShareGrant", () => {
     it("refuses an input the profile does not admit", async () => {
         await expect(mint({ expiresAt: new Date(NOW.getTime() + 1000) })).rejects.toThrow(/exactly one of/);
         await expect(mint({ expiresInSeconds: undefined })).rejects.toThrow(/exactly one of/);
-        await expect(mint({ expiresInSeconds: 0 })).rejects.toThrow();
+        for (const expiresInSeconds of [0, -60, 1.5, Number.NaN, Number.MAX_VALUE]) {
+            await expect(mint({ expiresInSeconds }), String(expiresInSeconds)).rejects.toThrow(
+                /expiresInSeconds must be a positive whole number/,
+            );
+        }
+        for (const expiresAt of [NOW, new Date(NOW.getTime() - 1000), new Date(Number.NaN)]) {
+            await expect(mint({ expiresInSeconds: undefined, expiresAt }), String(expiresAt)).rejects.toThrow(
+                /expiresAt must be a Date in the future/,
+            );
+        }
         await expect(mint({ contentNames: [] })).rejects.toThrow();
         await expect(mint({ contentNames: ["bodytext", "bodytext"] })).rejects.toThrow();
         await expect(

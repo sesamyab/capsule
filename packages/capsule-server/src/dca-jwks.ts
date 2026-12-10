@@ -22,15 +22,7 @@
  * The default is an in-memory Map scoped to this module.
  */
 
-import {
-    importEcdhP256PublicKeyFromJwk,
-    importEcdsaP256PublicKeyFromJwk,
-    importRsaPublicKeyFromJwk,
-    type WebCryptoKey,
-} from "./web-crypto";
-
-/** The wrap algorithm of an issuer key resolved from a JWKS. */
-export type DcaWrapAlgorithm = "ECDH-P256" | "RSA-OAEP";
+import { importEcdsaP256PublicKeyFromJwk, type WebCryptoKey } from "./web-crypto";
 
 export interface Jwk {
     kty: string;
@@ -49,13 +41,6 @@ export interface Jwk {
 
 export interface JwksDocument {
     keys: Jwk[];
-}
-
-/** A key resolved from the JWKS — imported and ready for wrap(). */
-export interface ResolvedIssuerKey {
-    kid: string;
-    key: WebCryptoKey;
-    algorithm: DcaWrapAlgorithm;
 }
 
 /** A publisher signing key resolved from a JWKS — imported and ready for verify(). */
@@ -198,18 +183,6 @@ export function selectActivePublisherKeys(jwks: JwksDocument): Jwk[] {
     });
 }
 
-async function importJwkToCryptoKey(jwk: Jwk): Promise<ResolvedIssuerKey> {
-    if (jwk.kty === "EC" && jwk.crv === "P-256") {
-        const key = await importEcdhP256PublicKeyFromJwk(jwk);
-        return { kid: jwk.kid!, key, algorithm: "ECDH-P256" };
-    }
-    if (jwk.kty === "RSA") {
-        const key = await importRsaPublicKeyFromJwk(jwk);
-        return { kid: jwk.kid!, key, algorithm: "RSA-OAEP" };
-    }
-    throw new Error(`Unsupported JWK kty="${jwk.kty}" crv="${jwk.crv ?? ""}"`);
-}
-
 async function importPublisherJwk(jwk: Jwk): Promise<ResolvedPublisherKey> {
     if (jwk.kty !== "EC" || jwk.crv !== "P-256") {
         throw new Error(
@@ -338,22 +311,6 @@ export async function refreshJwks(url: string, opts?: DcaJwksOptions): Promise<J
 
     const previouslyCached = await readCache(cache, url);
     return refreshAndCache(url, cache, staleWindowSeconds, fetchTimeoutMs, previouslyCached);
-}
-
-/**
- * Fetch (or reuse cached) JWKS and return the active keys, imported as
- * CryptoKey instances.
- */
-export async function getActiveIssuerKeys(
-    url: string,
-    opts?: DcaJwksOptions,
-): Promise<ResolvedIssuerKey[]> {
-    const jwks = await fetchJwks(url, opts);
-    const active = selectActiveKeys(jwks);
-    if (active.length === 0) {
-        throw new Error(`JWKS at ${url} contains no usable active keys`);
-    }
-    return Promise.all(active.map(importJwkToCryptoKey));
 }
 
 /**

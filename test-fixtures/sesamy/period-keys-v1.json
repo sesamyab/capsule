@@ -1,0 +1,104 @@
+{
+  "format": "sesamy-period-keys-v1",
+  "construction": "dca-construction-chain-keys",
+  "chainsPerDay": 1,
+  "periodKeySecret": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
+  "cases": [
+    {
+      "periodMinutes": 60,
+      "accessGroup": "premium",
+      "t": "251023T2200",
+      "periodKey": "20d0a0ab39105aa54e3b1671f41b49fa"
+    },
+    {
+      "periodMinutes": 60,
+      "accessGroup": "premium",
+      "t": "251023T2300",
+      "periodKey": "a6a6c2a5610508c3f1dc48106ca3dcd6"
+    },
+    {
+      "periodMinutes": 60,
+      "accessGroup": "premium",
+      "t": "251024T0000",
+      "periodKey": "d8ec0ae8ea32462476be726afacc0071"
+    },
+    {
+      "periodMinutes": 60,
+      "accessGroup": "premium",
+      "t": "251024T0100",
+      "periodKey": "b2a804e8534fbcb1b4513570d53990e6"
+    },
+    {
+      "periodMinutes": 60,
+      "accessGroup": "basic",
+      "t": "251023T2200",
+      "periodKey": "76bd4f9bc41ac0fbdcd23ba8847c2a9c"
+    },
+    {
+      "periodMinutes": 60,
+      "accessGroup": "basic",
+      "t": "251023T2300",
+      "periodKey": "478159ce127de6fd345d3b3fd8234b15"
+    },
+    {
+      "periodMinutes": 60,
+      "accessGroup": "basic",
+      "t": "251024T0000",
+      "periodKey": "49285c642951f4d35b912c4cafd35102"
+    },
+    {
+      "periodMinutes": 60,
+      "accessGroup": "basic",
+      "t": "251024T0100",
+      "periodKey": "05dcca2ccc24205d688fcfd7e52654d4"
+    },
+    {
+      "periodMinutes": 15,
+      "accessGroup": "premium",
+      "t": "251023T2330",
+      "periodKey": "f809f6e6b5ab9371809e87599f8570a1"
+    },
+    {
+      "periodMinutes": 15,
+      "accessGroup": "premium",
+      "t": "251023T2345",
+      "periodKey": "279c6de01318508b724a6dd201ce84ae"
+    },
+    {
+      "periodMinutes": 15,
+      "accessGroup": "premium",
+      "t": "251024T0000",
+      "periodKey": "c2aae2790956d1da974f30cc48dbd20a"
+    },
+    {
+      "periodMinutes": 15,
+      "accessGroup": "premium",
+      "t": "251024T0015",
+      "periodKey": "ae15d4a45c5c7e6937dc079103dbec82"
+    },
+    {
+      "periodMinutes": 15,
+      "accessGroup": "basic",
+      "t": "251023T2330",
+      "periodKey": "e8e85ccde0fec66b2b9f0831201d3248"
+    },
+    {
+      "periodMinutes": 15,
+      "accessGroup": "basic",
+      "t": "251023T2345",
+      "periodKey": "2567fc6374f1e91b6752603acdfad2c5"
+    },
+    {
+      "periodMinutes": 15,
+      "accessGroup": "basic",
+      "t": "251024T0000",
+      "periodKey": "63eaadfb23cb2f650f1d5dbb454bf6c1"
+    },
+    {
+      "periodMinutes": 15,
+      "accessGroup": "basic",
+      "t": "251024T0015",
+      "periodKey": "d96b2e8edf3efb39ba13fc638f14cd73"
+    }
+  ]
+}

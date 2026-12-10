@@ -8,7 +8,7 @@
  * ```typescript
  * import { createDcaPublisher } from "@sesamy/capsule-server";
  *
- * const publisher = createDcaPublisher({
+ * const publisher = await createDcaPublisher({
  *     origin: "https://www.acme-news.example",
  *     signingKeyPem: process.env.PUBLISHER_SIGNING_KEY!,
  *     signingKid: process.env.PUBLISHER_SIGNING_KID!,
@@ -39,7 +39,7 @@ export {
     type DcaPublisher,
     type DcaPublisherConfig,
     type DcaIssuerConfig,
-    type DcaIssuerAlgorithm,
+    type DcaIssuerLimits,
     type DcaRenderInput,
     type DcaRenderItem,
     type DcaRenderOutput,
@@ -49,25 +49,18 @@ export {
 } from "./dca-publisher";
 
 // ============================================================================
-// DCA JWKS (issuer public key resolution via .well-known)
+// JWKS
 // ============================================================================
 
 export {
     fetchJwks,
     refreshJwks,
-    getActiveIssuerKeys,
-    selectActiveKeys,
-    selectActivePublisherKeys,
-    resolvePublisherKey,
     clearJwksCache,
     type Jwk,
     type JwksDocument,
-    type ResolvedIssuerKey,
-    type ResolvedPublisherKey,
     type DcaJwksCache,
     type DcaJwksCacheEntry,
     type DcaJwksOptions,
-    type DcaWrapAlgorithm,
 } from "./dca-jwks";
 
 export {
@@ -85,13 +78,11 @@ export {
     generateEcdsaP256KeyPair,
     exportP256KeyPairPem,
     importEcdhP256PublicKey,
-    importEcdhP256PrivateKey,
     importEcdsaP256PrivateKey,
     importEcdsaP256PublicKey,
     importEcdsaP256PublicKeyFromJwk,
     exportEcdsaP256PublicKeyAsJwk,
     importRsaPublicKey,
-    importRsaPrivateKey,
     parsePem,
     toBase64Url,
     fromBase64Url,
