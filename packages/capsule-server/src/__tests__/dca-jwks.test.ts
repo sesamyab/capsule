@@ -222,12 +222,12 @@ describe("Cache-Control freshness", () => {
         const cache = createCountingCache();
         const before = Date.now();
         await fetchJwks(jwksUri, { cache });
+        const after = Date.now();
         const entry = cache.map.get(jwksUri)!;
 
-        // freshUntil ≈ now + 3600s
-        const minutesFresh = (entry.freshUntil - before) / 1000 / 60;
-        expect(minutesFresh).toBeGreaterThan(55);
-        expect(minutesFresh).toBeLessThanOrEqual(60);
+        // freshUntil = (clock read during the fetch) + 3600s
+        expect(entry.freshUntil).toBeGreaterThanOrEqual(before + 3600_000);
+        expect(entry.freshUntil).toBeLessThanOrEqual(after + 3600_000);
     });
 });
 
