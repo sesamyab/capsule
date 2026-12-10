@@ -13,6 +13,7 @@
  */
 
 import { execFileSync } from "node:child_process";
+import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -313,6 +314,42 @@ describe("a PHP-rendered page read by DcaClient", () => {
             .then(() => null, (e: unknown) => e);
         expect(err?.code).toBe("dca_not_delivered");
         expect(err.details.missing).toEqual(["factbox"]);
+    });
+});
+
+describe("PHP markup under an HTML5 parser", () => {
+    it("keeps both carriers inert with dangerous script spellings in the data", () => {
+        const fixture = JSON.parse(
+            readFileSync(
+                join(
+                    dirname(fileURLToPath(import.meta.url)),
+                    "../../../test-fixtures/dca-v1/fixtures/v1/profiles/dca-profile-html-carrier/script-text/dangerous-script-spellings.json",
+                ),
+                "utf8",
+            ),
+        );
+        // The fixture's spellings, plus a mixed-case closing tag that does end a script element.
+        const data = { ...fixture.input.dcaData.resource.data, closing: "</Script ><!--" };
+        const page = php({ renders: [{ resourceId: "article-1", data, items: [{ name: "bodytext", value: BODY }] }] }).renders[0];
+
+        const doc = new DOMParser().parseFromString(
+            `<!doctype html><html><body>${page.markup}<p id="page-sentinel">intact</p></body></html>`,
+            "text/html",
+        );
+        const dataCarriers = doc.body.querySelectorAll(".dca-data");
+        const sealedCarriers = doc.body.querySelectorAll(".dca-sealed-content");
+        expect(dataCarriers).toHaveLength(1);
+        expect(sealedCarriers).toHaveLength(1);
+        for (const carrier of [dataCarriers[0], sealedCarriers[0]]) {
+            expect(carrier.tagName).toBe("SCRIPT");
+            expect(carrier.getAttribute("type")).toBe("application/json");
+        }
+        expect(JSON.parse(dataCarriers[0].textContent!)).toEqual(page.dcaData);
+        expect(JSON.parse(dataCarriers[0].textContent!).resource.data).toEqual(data);
+        expect(JSON.parse(sealedCarriers[0].textContent!)).toEqual(
+            Object.entries(page.sealedContent).map(([contentName, content]) => ({ contentName, content })),
+        );
+        expect(doc.getElementById("page-sentinel")?.textContent).toBe("intact");
     });
 });
 

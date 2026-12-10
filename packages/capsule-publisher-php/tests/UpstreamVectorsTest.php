@@ -12,6 +12,7 @@ use Sesamy\Capsule\Publisher\Crypto\Encoding;
 use Sesamy\Capsule\Publisher\Dca\Bind;
 use Sesamy\Capsule\Publisher\Dca\ContentProtection;
 use Sesamy\Capsule\Publisher\Dca\KeySealing;
+use Sesamy\Capsule\Publisher\Dca\Markup;
 use Sesamy\Capsule\Publisher\Dca\PeriodKeys;
 use Sesamy\Capsule\Publisher\Tests\Helpers\Spec;
 
@@ -27,6 +28,10 @@ use Sesamy\Capsule\Publisher\Tests\Helpers\Spec;
  * - baseline/ecdh-p256-envelope-open/open-ecdh-p256{,-leading-zero}.json and
  *   baseline/rsa-oaep-envelope-open/open-rsa-oaep.json: the BIND and the
  *   32-octet ECDH shared secret (leading zero kept) the seal side uses.
+ *
+ * - fixtures/v1/profiles/dca-profile-html-carrier/script-text/
+ *   dangerous-script-spellings.json: the markup writer keeps the carriers
+ *   inert (parsed by an HTML5 parser in interop/php-round-trip.test.ts).
  *
  * Plus the worked examples of docs/spec--content-protection.md §4.1 and
  * js/PORTING.md for the period-key wrap nonce.
@@ -167,6 +172,28 @@ final class UpstreamVectorsTest extends TestCase
         self::assertSame($vector['expected']['bind'], $bind);
         $opened = Spec::openRsaEnvelope($vector['expected']['blob'], $bind, Spec::rsaPrivateJwkToKey($vector['input']['rsa']['privateKeyJwk']));
         self::assertSame($vector['input']['contentKeyBase64url'], Encoding::toBase64Url($opened));
+    }
+
+    public function testTheMarkupWriterKeepsDangerousScriptSpellingsInert(): void
+    {
+        $case = json_decode(
+            (string) file_get_contents(Spec::REPO_ROOT . '/test-fixtures/dca-v1/fixtures/v1/profiles/dca-profile-html-carrier/script-text/dangerous-script-spellings.json'),
+            false,
+            512,
+            JSON_THROW_ON_ERROR,
+        );
+        $dcaData = (array) $case->input->dcaData;
+        $sealed = [];
+        foreach ($case->input->sealedContent as $record) {
+            $sealed[$record->contentName] = $record->content;
+        }
+        $markup = Markup::write($dcaData, $sealed);
+        self::assertSame(2, substr_count(strtolower($markup), '</script'));
+        self::assertStringNotContainsString('<!--', $markup);
+        preg_match_all('/<script type="application\/json" class="([^"]+)">(.*?)<\/script>/s', $markup, $scripts, PREG_SET_ORDER);
+        self::assertSame(['dca-data', 'dca-sealed-content'], array_column($scripts, 1));
+        self::assertEquals($case->input->dcaData, json_decode($scripts[0][2], false, 512, JSON_THROW_ON_ERROR));
+        self::assertEquals($case->input->sealedContent, json_decode($scripts[1][2], false, 512, JSON_THROW_ON_ERROR));
     }
 
     private static function rawRsa(string $ciphertext, \OpenSSLAsymmetricKey $privateKey): string
