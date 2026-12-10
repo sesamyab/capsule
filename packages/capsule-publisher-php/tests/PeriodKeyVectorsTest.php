@@ -37,10 +37,10 @@ final class PeriodKeyVectorsTest extends TestCase
         self::assertSame('sesamy-period-keys-v1', self::$vectors['format']);
         self::assertSame('dca-construction-chain-keys', self::$vectors['construction']);
         self::assertSame(PeriodKeys::CHAINS_PER_DAY, self::$vectors['chainsPerDay']);
-        self::assertCount(16, self::$vectors['cases']);
+        self::assertCount(28, self::$vectors['cases']);
         $minutes = array_values(array_unique(array_column(self::$vectors['cases'], 'periodMinutes')));
         sort($minutes);
-        self::assertSame([15, 60], $minutes);
+        self::assertSame([5, 15, 60, 1440], $minutes);
         self::assertContains(true, array_map(static fn (array $c): bool => str_starts_with($c['t'], '251024T0000'), self::$vectors['cases']));
     }
 
@@ -62,6 +62,8 @@ final class PeriodKeyVectorsTest extends TestCase
     {
         yield '60 minutes' => [60];
         yield '15 minutes' => [15];
+        yield '5 minutes (288 positions)' => [5];
+        yield '1440 minutes (one position)' => [1440];
     }
 
     /**

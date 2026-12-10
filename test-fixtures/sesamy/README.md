@@ -35,12 +35,17 @@ publisher hands out only the period keys, never chain keys.
   and the expected 16-byte key in lowercase hex.
 - The cases cover periods of 60 and 15 minutes, two access groups, and the
   UTC day boundary (`251023T2300` to `251024T0000`), where the chain window
-  changes.
+  changes. Periods of 5 minutes reach the longest chain (288 positions, the
+  terminal at `2355`), and periods of 1440 minutes the shortest (one position
+  per window, the root chain key itself).
 
 A page rendered at instant `t` carries the period keys for `t` and for the
 next period, so rendering at each label in turn reaches every case.
 
-The values were computed with an implementation of the construction written
+The 5- and 1440-minute cases were added later: their values are what
+`createDcaPublisher` seals, opened through the test-only reference issuer and
+checked against the same independent implementation. The other values were
+computed with an implementation of the construction written
 from the specification
 (`packages/capsule-server/src/__tests__/support/dca-v1.ts`, checked against the
 upstream chain-key primitive vectors) and are asserted against what
