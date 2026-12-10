@@ -341,6 +341,26 @@ final class PublisherRenderTest extends TestCase
         );
     }
 
+    public function testLabelsAndKeysIgnorePhpsDefaultTimezone(): void
+    {
+        $default = date_default_timezone_get();
+        date_default_timezone_set('Pacific/Kiritimati');
+        try {
+            $dcaData = self::publisher()->render(self::input())->dcaData;
+        } finally {
+            date_default_timezone_set($default);
+        }
+        self::assertSame(self::NOW, $dcaData['resource']['issuedAt']);
+        $opened = self::open($dcaData, 'sesamy');
+        self::assertSame(['premium 251023T1400', 'premium 251023T1500'], array_keys($opened['periodKeys']));
+        foreach (['251023T1400', '251023T1500'] as $t) {
+            self::assertSame(
+                bin2hex(Spec::canonicalPeriodKey(self::secret(), 'premium', 1, 60, $t)),
+                bin2hex($opened['periodKeys']["premium $t"]),
+            );
+        }
+    }
+
     public function testPeriodLabelsStayInsideTheProfileYears(): void
     {
         $late = self::publisher([], new \DateTimeImmutable('2099-12-31T23:30:00Z'));
