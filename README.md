@@ -1,6 +1,28 @@
 # Capsule
 
-An open standard for secure article encryption using envelope encryption (RSA-OAEP + AES-256-GCM) via the Web Crypto API.
+Sesamy's libraries for encrypting articles at render time and unlocking them in the browser, using the Delegated Content Access (DCA) model: the publisher encrypts, an issuer decides who gets the keys, and the client decrypts locally.
+
+## Moving to the DCA standard
+
+Capsule currently uses its own pre-standard DCA wire format (`version: "0.10"`). We are moving Capsule to the [Delegated Content Access v1 specification](https://github.com/publishlab/delegated-content-access), so that Capsule pages can be unlocked by any DCA v1 issuer and Capsule issuers can serve any DCA v1 publisher.
+
+What changes for integrators:
+
+- **Wire format.** Pages carry DCA v1 markup (`dca-data` and `dca-sealed-content` blocks) instead of the `dca-manifest` block. The resourceJWT, key sealing, period keys and the unlock request and response follow the specification.
+- **No secret shared with the issuer.** Publishers generate period keys themselves and seal them to each issuer. The `rotationSecret` shared between publisher and issuer goes away.
+- **Unlock endpoint from configuration.** The client gets the issuer's unlock URL from its own configuration, not from the page.
+- **Share links** follow the specification's recipient-grant profile.
+
+How we will roll it out:
+
+1. `@sesamy/capsule` reads both formats, so existing pages keep working.
+2. Issuers accept DCA v1 unlock requests alongside `0.10`. This includes the hosted Sesamy issuer, which today derives wrap keys from the shared `rotationSecret` and ignores the keys a publisher wraps. Until it is upgraded it cannot return the period keys of a DCA v1 page, so readers could not unlock those pages.
+3. `@sesamy/capsule-server` and `sesamy/capsule-publisher` render DCA v1. For the PHP package this is a new major version. Switch a publisher only after its issuer accepts DCA v1 requests; until then, keep rendering `0.10`.
+4. Once no `0.10` pages are being unlocked, `0.10` support is removed from the client and the issuers.
+
+The DCA v1 specification is a public working draft. Capsule will track a specific draft revision and say which one in each release.
+
+The rest of this README describes the current `0.10` implementation.
 
 ## Overview
 

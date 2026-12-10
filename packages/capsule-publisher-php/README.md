@@ -2,6 +2,8 @@
 
 PHP port of the Capsule (DCA) CMS publisher. Lets PHP applications — primarily WordPress plugins — encrypt content into the same wire format produced by [`@sesamy/capsule-server`](../capsule-server) so that any DCA-compatible issuer (including the JS issuer in this repo) can unlock it.
 
+> **Moving to the DCA standard.** This package implements Capsule's pre-standard wire format (`version: "0.10"`). Capsule is moving to the [DCA v1 specification](https://github.com/publishlab/delegated-content-access); see the [repository README](https://github.com/sesamyab/capsule#moving-to-the-dca-standard).
+
 Mirrors the `createDcaPublisher` surface from the JS package:
 
 - `Publisher::render()` — encrypts content, derives wrapKeys, wraps key material for issuers (ECDH-P256 + RSA-OAEP), signs the resourceJWT, and emits a DCA v0.10 manifest plus a ready-to-embed `<script>` tag.
