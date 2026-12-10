@@ -16,6 +16,8 @@ export interface CacheStorage {
 /** The client's period-key cache; with no storage it is an in-memory Map. */
 export class PeriodKeyCache {
   constructor(config?: { storage?: CacheStorage; namespace?: string; maxEntries?: number });
+  /** Everything held; reads the whole store, refusing one it cannot parse (DcaError `bad_storage`). */
+  entries(): Promise<unknown[]>;
   /** Retire memory, then erase this cache's storage namespace. */
   clearReaderContext(): Promise<void>;
 }

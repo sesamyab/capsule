@@ -14,6 +14,7 @@ import {
     type ClientBoundKeyCapability,
     type DcaTransport,
     type OpenedContent,
+    type UnlockResult,
 } from "./vendor/dca/integration-client/createBrowserClient.js";
 import { MarkupDeliveryReader } from "./vendor/dca/adapter-client/MarkupDeliveryReader.js";
 import { PeriodKeyCache, type CacheStorage } from "./vendor/dca/adapter-client/PeriodKeyCache.js";
@@ -24,6 +25,12 @@ import { decodeCompactJwt } from "./vendor/dca/core-shared/compactJwt.js";
 
 /** The v1 markup carrier; a root holding one is read as a v1 page. */
 export const DCA_V1_DATA_SELECTOR = "script.dca-data";
+
+/**
+ * The `code` of the error `processPage` rejects with when items stay locked
+ * and no unlock request threw; `details` holds what upstream reported.
+ */
+export const DCA_NOT_DELIVERED = "dca_not_delivered";
 
 /** How long a share grant is held for one processPage call, at most. */
 const GRANT_RETENTION_MS = 5 * 60 * 1000;
@@ -59,7 +66,10 @@ function dcaCode(err: unknown): unknown {
     return (err as { code?: unknown } | null)?.code;
 }
 
-/** localStorage as the reference cache's storage; every failure is a miss, never an unlock failure. */
+/** The storage-key prefix of upstream PeriodKeyCache families (adapter-client/PeriodKeyCache.js STORAGE_PREFIX). */
+const PERIOD_KEY_PREFIX = "dca.periodKeys.";
+
+/** localStorage as the reference cache's storage. */
 function localStorageCacheStorage(): CacheStorage | null {
     let storage: Storage;
     try {
@@ -69,13 +79,7 @@ function localStorageCacheStorage(): CacheStorage | null {
         return null;
     }
     return {
-        get(key) {
-            try {
-                return storage.getItem(key) ?? undefined;
-            } catch {
-                return undefined;
-            }
-        },
+        get: (key) => storage.getItem(key) ?? undefined,
         set(key, value) {
             try {
                 storage.setItem(key, value);
@@ -84,32 +88,72 @@ function localStorageCacheStorage(): CacheStorage | null {
             }
         },
         keys() {
-            try {
-                const keys: string[] = [];
-                for (let i = 0; i < storage.length; i++) {
-                    const key = storage.key(i);
-                    if (key !== null) keys.push(key);
-                }
-                return keys;
-            } catch {
-                return [];
+            const keys: string[] = [];
+            for (let i = 0; i < storage.length; i++) {
+                const key = storage.key(i);
+                if (key !== null) keys.push(key);
             }
+            return keys;
         },
-        remove(key) {
-            try {
-                storage.removeItem(key);
-            } catch {
-                // best effort
-            }
-        },
+        remove: (key) => storage.removeItem(key),
     };
 }
 
-function firstIssuerName(dcaData: unknown): string | undefined {
+/**
+ * A storage-backed period-key cache whose store reads back. Upstream refuses
+ * a store holding anything unparseable under its prefix (`bad_storage`), and
+ * would refuse every later unlock with it, so a bad store is cleared once and
+ * read again. Null when it still fails: the caller keeps keys in memory.
+ */
+async function readablePersistentCache(storage: CacheStorage): Promise<PeriodKeyCache | null> {
+    try {
+        for (let attempt = 0; ; attempt++) {
+            const cache = new PeriodKeyCache({ storage });
+            try {
+                await cache.entries();
+                return cache;
+            } catch (err) {
+                if (attempt > 0 || dcaCode(err) !== "bad_storage") return null;
+                for (const key of await storage.keys()) {
+                    if (key.startsWith(PERIOD_KEY_PREFIX)) await storage.remove(key);
+                }
+            }
+        }
+    } catch {
+        return null;
+    }
+}
+
+/**
+ * The issuer to ask: the first one in the page's `issuerData` that has a
+ * configured unlock URL, else the first one.
+ */
+function defaultIssuerName(dcaData: unknown, unlockUrls: Record<string, string>): string | undefined {
     const issuerData = (dcaData as { issuerData?: unknown } | null)?.issuerData;
     if (!Array.isArray(issuerData)) return undefined;
-    const name = (issuerData[0] as { issuerName?: unknown } | undefined)?.issuerName;
-    return typeof name === "string" ? name : undefined;
+    const names = issuerData
+        .map((entry) => (entry as { issuerName?: unknown } | null)?.issuerName)
+        .filter((name): name is string => typeof name === "string");
+    return names.find((name) => Object.hasOwn(unlockUrls, name)) ?? names[0];
+}
+
+/** What upstream reported for one attempt, for a "still locked" error. */
+function attemptReport(result: UnlockResult | null | undefined): Record<string, unknown> | undefined {
+    if (!result) return undefined;
+    if ("skipped" in result) return { skipped: result.skipped };
+    const application = result.application as Record<string, unknown> | null;
+    return {
+        status: result.status,
+        ...(result.status !== 200 ? { body: result.body } : {}),
+        ...(application
+            ? {
+                  accepted: application.accepted,
+                  notDelivered: application.notDelivered,
+                  issues: application.issues,
+                  errors: application.errors,
+              }
+            : {}),
+    };
 }
 
 export class DcaV1Reader {
@@ -138,7 +182,7 @@ export class DcaV1Reader {
             throw err;
         }
 
-        const issuerName = options.issuerName ?? firstIssuerName(reader.dcaData);
+        const issuerName = options.issuerName ?? defaultIssuerName(reader.dcaData, this.config.unlockUrls);
         if (!issuerName) {
             const err = new Error("DCA: no issuers found in dca-data issuerData");
             onError("unlock", err);
@@ -159,7 +203,7 @@ export class DcaV1Reader {
                 transport: this.transport(options.additionalBody),
                 unlockUrl: unlockUrl ?? null,
                 relayPeriodKeys: true,
-                ...this.cacheOptions(),
+                ...(await this.cacheOptions()),
                 ...(capability ? { clientBoundKeyCapability: capability } : {}),
             });
             names = client.dcaData.contentNames();
@@ -183,16 +227,19 @@ export class DcaV1Reader {
         const local: Opener = (name) => client.openLocal(name);
 
         let unlockError: { error: unknown } | null = null;
+        let unlockResult: UnlockResult | undefined;
+        let grantResult: UnlockResult | null | undefined;
+        let grantError: unknown;
         try {
             await openWith(local, names);
 
             if (unresolved().length > 0) {
                 try {
-                    await client.unlock(unresolved());
+                    unlockResult = await client.unlock(unresolved());
                 } catch (err) {
                     unlockError = { error: err };
                 }
-                if (!unlockError) await openWith(local, unresolved());
+                await openWith(local, unresolved());
             }
 
             if (unresolved().length > 0 && options.shareToken) {
@@ -205,8 +252,9 @@ export class DcaV1Reader {
                     capability,
                 });
                 if ("error" in grant) {
-                    unlockError ??= { error: grant.error };
+                    grantError = grant.error;
                 } else {
+                    grantResult = grant.result;
                     await openWith(grant.open, unresolved());
                 }
             }
@@ -217,11 +265,22 @@ export class DcaV1Reader {
 
         const missing = unresolved();
         if (missing.length > 0) {
+            // The ordinary unlock threw: hand back that same error object.
             if (unlockError) {
                 onError("unlock", unlockError.error);
                 throw unlockError.error;
             }
-            const err = new Error(`DCA: no key provided for "${missing[0]}"`);
+            const err = Object.assign(
+                new Error(`DCA: no key provided for "${missing[0]}"`, grantError === undefined ? {} : { cause: grantError }),
+                {
+                    code: DCA_NOT_DELIVERED,
+                    details: {
+                        missing,
+                        unlock: attemptReport(unlockResult),
+                        grant: grantError === undefined ? attemptReport(grantResult) : { error: grantError },
+                    },
+                },
+            );
             onError("decrypt", err);
             throw err;
         }
@@ -246,7 +305,7 @@ export class DcaV1Reader {
             names: string[];
             capability: ClientBoundKeyCapability | undefined;
         },
-    ): Promise<{ open: Opener } | { error: unknown }> {
+    ): Promise<{ open: Opener; result: UnlockResult | null } | { error: unknown }> {
         try {
             const resourceId = decodeCompactJwt(client.dcaData.resourceJWT).payload.resourceId;
             const host = createRecipientGrantBrowserHost({
@@ -262,8 +321,8 @@ export class DcaV1Reader {
                 retainUntil: Date.now() + GRANT_RETENTION_MS,
                 ...(input.capability ? { clientBoundKeyCapability: input.capability } : {}),
             });
-            await host.unlockUnresolved(input.names, input.opened);
-            return { open: (name) => host.openLocal(name) };
+            const result = await host.unlockUnresolved(input.names, input.opened);
+            return { open: (name) => host.openLocal(name), result };
         } catch (err) {
             return { error: err };
         }
@@ -280,11 +339,15 @@ export class DcaV1Reader {
         };
     }
 
-    private cacheOptions(): { cache?: PeriodKeyCache; storage?: CacheStorage } {
+    /** `{}` lets the browser client build a fresh in-memory cache for this call. */
+    private async cacheOptions(): Promise<{ cache?: PeriodKeyCache }> {
         if (this.config.retention === "none") return {};
         if (this.config.retention === "persistent") {
             const storage = localStorageCacheStorage();
-            if (storage) return { storage };
+            if (storage) {
+                const cache = await readablePersistentCache(storage);
+                return cache ? { cache } : {};
+            }
         }
         this.instanceCache ??= new PeriodKeyCache();
         return { cache: this.instanceCache };

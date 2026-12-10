@@ -21,6 +21,8 @@ import {
     type PemPair,
 } from "../../../capsule-server/src/__tests__/support/dca-v1";
 import { createIssuerCore } from "../../../capsule-server/test-vendor/dca-issuer/integration-issuer/createIssuerCore.js";
+import { KeyDelivery } from "../../../capsule-server/test-vendor/dca-issuer/adapter-issuer/KeyDelivery.js";
+import * as ecdhIssuerProfile from "../../../capsule-server/test-vendor/dca-issuer/extensions/client-bound-transport/core-issuer/ecdhP256.js";
 
 const ORIGIN = "https://www.acme-news.example";
 const KID = "sign-2026-12";
@@ -67,13 +69,20 @@ afterEach(() => {
 interface Grant {
     contentNames?: string[];
     accessGroups?: string[];
+    /** An issuer without client-bound delivery: it answers directly even to a client-bound offer. */
+    directOnly?: boolean;
 }
 
-/** The reference issuer's answer to one unlock request document. */
+/**
+ * The reference issuer's answer to one unlock request document. A request
+ * offering a client key is answered client-bound (ECDH-P256 via KeyDelivery),
+ * unless the issuer is `directOnly`.
+ */
 async function issuerAnswer(request: unknown, grant: Grant): Promise<{ status: number; body: any }> {
-    const { endpoint } = createIssuerCore({
+    const { processor, endpoint } = createIssuerCore({
         operatingIssuerNames: [ISSUER],
         periodKeyInput: true,
+        notDeliveredReport: "complete",
         accessPolicy: {
             decide(_claims, requested) {
                 return {
@@ -89,17 +98,27 @@ async function issuerAnswer(request: unknown, grant: Grant): Promise<{ status: n
         },
     });
     const privateKey = await openingPrivateKey("ecdh-p256", opening.privateKeyPem);
-    const result = await endpoint.handleDocument(JSON.stringify(request), {
+    const registration = {
         kid: KID,
         publicKey: await ecdsaPublicKey(signer.publicKeyPem),
         openingKeys: {
-            get: (issuerName, keyId) =>
+            get: (issuerName: string, keyId: string) =>
                 issuerName === ISSUER && keyId === KEY_ID
                     ? { algorithm: "ecdh-p256", privateKey }
                     : undefined,
         },
+    };
+    const admission = (processor as any).admit(JSON.stringify(request));
+    if (admission.kind !== "admitted") return (endpoint as any).refusal(admission).response;
+    const delivery = new KeyDelivery({
+        profile: ecdhIssuerProfile,
+        random: { bytes: (n: number) => crypto.getRandomValues(new Uint8Array(n)) },
     });
-    return result.response;
+    const clientBound = !grant.directOnly && admission.request.clientPublicKey !== undefined;
+    const view = await delivery.preflight(clientBound ? "client-bound" : "direct", admission.request);
+    const result = await (endpoint as any).handleRequest({ request: admission.request, registration });
+    if (result.response.status !== 200) return result.response;
+    return { status: 200, body: await delivery.prepare(result.response.body, view) };
 }
 
 /** An unlockFn like sesamy-js's: the issuer's JSON on 200, else an Error carrying the status. */
@@ -170,13 +189,21 @@ describe("v1 round trip", () => {
         expect(content).toEqual({ bodytext: BODY, factbox: FACTBOX });
     });
 
-    it("rejects when the issuer leaves an item locked, like 0.10", async () => {
+    it("rejects with dca_not_delivered and the issuer's report when one group is denied", async () => {
         const root = await setupArticle("article-1", [premiumBody, plusFactbox]);
         const unlockFn = issuerUnlockFn({ accessGroups: ["premium"] });
 
-        await expect(
-            client({ unlockFn, wrapKeyCache: false }).processPage({ root, shareToken: null }),
-        ).rejects.toThrow(/factbox/);
+        const err: any = await client({ unlockFn, wrapKeyCache: false })
+            .processPage({ root, shareToken: null })
+            .then(() => null, (e: unknown) => e);
+
+        expect(err).toBeInstanceOf(Error);
+        expect(err.message).toBe('DCA: no key provided for "factbox"');
+        expect(err.code).toBe("dca_not_delivered");
+        expect(err.details.missing).toEqual(["factbox"]);
+        expect(err.details.unlock.status).toBe(200);
+        expect(err.details.unlock.notDelivered).toEqual([{ accessGroup: "plus", reason: "denied" }]);
+        expect(err.details.grant).toBeUndefined();
     });
 
     it("POSTs with the default fetch when no unlockFn is given", async () => {
@@ -264,6 +291,53 @@ describe("v1 unlock errors reach the caller", () => {
     });
 });
 
+describe("v1 issuer choice", () => {
+    const FALLBACK = "acme_fallback";
+    const FALLBACK_URL = "https://fallback.acme-issuer.example/unlock";
+
+    async function twoIssuerArticle(): Promise<HTMLElement> {
+        const twoIssuers = await createDcaPublisher({
+            origin: ORIGIN,
+            signingKeyPem: signer.privateKeyPem,
+            signingKid: KID,
+            periodKeySecret: btoa(String.fromCharCode(...new Uint8Array(32).fill(0x2a))),
+            issuers: [
+                { issuerName: ISSUER, keyId: KEY_ID, publicKeyPem: opening.publicKeyPem },
+                { issuerName: FALLBACK, keyId: "enc-fallback", publicKeyPem: opening.publicKeyPem },
+            ],
+        });
+        const { markup } = await twoIssuers.render({ resourceId: "article-1", data: {}, items: [premiumBody] });
+        document.body.innerHTML = `<article publisher-content-id="article-1">${markup}</article>`;
+        return document.querySelector("article")!;
+    }
+
+    async function askedIssuer(options: ConstructorParameters<typeof DcaClient>[0], issuerName?: string) {
+        const root = await twoIssuerArticle();
+        const unlockFn = vi.fn().mockRejectedValue(new Error("stop"));
+        await expect(
+            new DcaClient({ unlockFn, wrapKeyCache: false, ...options }).processPage({ root, shareToken: null, issuerName }),
+        ).rejects.toThrow("stop");
+        return [unlockFn.mock.calls[0]![0], (unlockFn.mock.calls[0]![1] as Record<string, unknown>).issuerName];
+    }
+
+    it("asks the first issuer in issuerData when both have an unlock URL", async () => {
+        expect(await askedIssuer({ unlockUrls: { [ISSUER]: UNLOCK_URL, [FALLBACK]: FALLBACK_URL } })).toEqual([
+            UNLOCK_URL,
+            ISSUER,
+        ]);
+    });
+
+    it("skips a listed issuer that has no unlock URL", async () => {
+        expect(await askedIssuer({ unlockUrls: { [FALLBACK]: FALLBACK_URL } })).toEqual([FALLBACK_URL, FALLBACK]);
+    });
+
+    it("asks the issuer named by the issuerName option", async () => {
+        expect(
+            await askedIssuer({ unlockUrls: { [ISSUER]: UNLOCK_URL, [FALLBACK]: FALLBACK_URL } }, FALLBACK),
+        ).toEqual([FALLBACK_URL, FALLBACK]);
+    });
+});
+
 describe("v1 key retention", () => {
     it("wrapKeyCache: false asks the issuer on every call, same page or another", async () => {
         const unlockFn = issuerUnlockFn({ accessGroups: ["premium"] });
@@ -327,6 +401,37 @@ describe("v1 key retention", () => {
         expect(await client({ unlockFn }).processPage({ root, shareToken: null })).toEqual({ sidebar: SIDEBAR });
         expect(unlockFn).toHaveBeenCalledTimes(2);
     });
+
+    it("clears an unparseable period-key store and keeps persisting", async () => {
+        localStorage.setItem("dca.periodKeys.garbage", "not json");
+        localStorage.setItem("unrelated", "kept");
+        const unlockFn = issuerUnlockFn({ accessGroups: ["premium"] });
+
+        let root = await setupArticle("article-1", [premiumBody]);
+        expect(await client({ unlockFn }).processPage({ root, shareToken: null })).toEqual({ bodytext: BODY });
+        root = await setupArticle("article-2", [premiumSidebar]);
+        expect(await client({ unlockFn }).processPage({ root, shareToken: null })).toEqual({ sidebar: SIDEBAR });
+
+        expect(unlockFn).toHaveBeenCalledTimes(1);
+        expect(localStorage.getItem("dca.periodKeys.garbage")).toBeNull();
+        expect(localStorage.getItem("unrelated")).toBe("kept");
+    });
+
+    it("keeps keys in memory for the call when the store cannot be cleared", async () => {
+        localStorage.setItem("dca.periodKeys.garbage", "not json");
+        const removeItem = vi.spyOn(Storage.prototype, "removeItem").mockImplementation(() => {
+            throw new DOMException("blocked", "SecurityError");
+        });
+        try {
+            const root = await setupArticle("article-1", [premiumBody]);
+            const unlockFn = issuerUnlockFn({ accessGroups: ["premium"] });
+
+            expect(await client({ unlockFn }).processPage({ root, shareToken: null })).toEqual({ bodytext: BODY });
+            expect(unlockFn).toHaveBeenCalledTimes(1);
+        } finally {
+            removeItem.mockRestore();
+        }
+    });
 });
 
 describe("v1 request body", () => {
@@ -378,6 +483,105 @@ describe("v1 request body", () => {
         const offer = (unlockFn.mock.calls[0]![1] as Record<string, any>).clientPublicKey;
         expect(offer).toMatchObject({ kty: "EC", crv: "P-256" });
         expect(offer.d).toBeUndefined();
+    });
+});
+
+describe("v1 opening failures", () => {
+    it("rejects at stage decrypt when a delivered key does not open the item", async () => {
+        const root = await setupArticle("ads-v1-tampered", [premiumBody]);
+        const sealed = root.querySelector("script.dca-sealed-content")!;
+        const records = JSON.parse(sealed.textContent!) as Array<{ contentName: string; content: string }>;
+        records[0]!.content = (records[0]!.content[0] === "A" ? "B" : "A") + records[0]!.content.slice(1);
+        sealed.textContent = JSON.stringify(records);
+        const events: Array<Record<string, unknown>> = [];
+        const onError = (e: Event) => events.push((e as CustomEvent).detail);
+        document.addEventListener("dca:error", onError);
+
+        const err: any = await client({ unlockFn: issuerUnlockFn({ contentNames: ["bodytext"] }), wrapKeyCache: false })
+            .processPage({ root, shareToken: null })
+            .then(() => null, (e: unknown) => e);
+        document.removeEventListener("dca:error", onError);
+
+        expect(err.code).toBe("decrypt_failed");
+        expect(events).toMatchObject([{ contentId: "ads-v1-tampered", stage: "decrypt" }]);
+    });
+});
+
+describe("v1 client-bound transport", () => {
+    it("opens items end to end with ECDH-P256 client-bound keys, kept in memory only", async () => {
+        const unlockFn = issuerUnlockFn({ accessGroups: ["premium"] });
+        const reader = client({ unlockFn, clientBound: true });
+
+        let root = await setupArticle("article-1", [premiumBody]);
+        expect(await reader.processPage({ root, shareToken: null })).toEqual({ bodytext: BODY });
+        // The same request, answered again: the issuer wrapped the keys for this client.
+        const answer = await issuerAnswer(unlockFn.mock.calls[0]![1], { accessGroups: ["premium"] });
+        expect(answer.body.transport).toMatchObject({ method: "ECDH-P256" });
+
+        // Another article in the same group opens from the held client-bound period key.
+        root = await setupArticle("article-2", [premiumSidebar]);
+        expect(await reader.processPage({ root, shareToken: null })).toEqual({ sidebar: SIDEBAR });
+
+        expect(unlockFn).toHaveBeenCalledTimes(1);
+        expect(Object.keys(localStorage)).toEqual([]);
+    });
+
+    it("rejects with dca_not_delivered when the issuer answers a client-bound offer directly", async () => {
+        const root = await setupArticle("article-1", [premiumBody]);
+        const unlockFn = issuerUnlockFn({ accessGroups: ["premium"], directOnly: true });
+
+        const err: any = await client({ unlockFn, clientBound: true, wrapKeyCache: false })
+            .processPage({ root, shareToken: null })
+            .then(() => null, (e: unknown) => e);
+
+        expect(err.code).toBe("dca_not_delivered");
+        expect(err.details.unlock.status).toBe(200);
+        expect(err.details.unlock.issues.length).toBeGreaterThan(0);
+    });
+
+    it("generates a new key pair after a failed attempt", async () => {
+        const root = await setupArticle("article-1", [premiumBody]);
+        const generateKey = vi
+            .spyOn(crypto.subtle, "generateKey")
+            .mockRejectedValueOnce(new DOMException("no entropy", "OperationError"));
+        try {
+            const unlockFn = issuerUnlockFn({ accessGroups: ["premium"] });
+            const reader = client({ unlockFn, clientBound: true, wrapKeyCache: false });
+
+            await expect(reader.processPage({ root, shareToken: null })).rejects.toThrow("no entropy");
+            expect(await reader.processPage({ root, shareToken: null })).toEqual({ bodytext: BODY });
+            expect(unlockFn).toHaveBeenCalledTimes(1);
+        } finally {
+            generateKey.mockRestore();
+        }
+    });
+
+    it("presents a share grant client-bound, with the same key pair", async () => {
+        const root = await setupArticle("article-1", [premiumBody]);
+        const token = await publisher.createShareGrant({
+            resourceId: "article-1",
+            contentNames: ["bodytext"],
+            expiresInSeconds: 3600,
+        });
+        const unlockFn = vi.fn().mockRejectedValue(Object.assign(new Error("401"), { status: 401 }));
+        const shareFetch = vi.fn(async (_url: RequestInfo | URL, init?: RequestInit) => {
+            const answer = await issuerAnswer(JSON.parse(String(init!.body)), { contentNames: ["bodytext"] });
+            return new Response(JSON.stringify(answer.body), {
+                status: answer.status,
+                headers: { "content-type": "application/json" },
+            });
+        });
+
+        const content = await client({ unlockFn, shareFetch, clientBound: true, wrapKeyCache: false }).processPage({
+            root,
+            shareToken: token,
+        });
+
+        expect(content).toEqual({ bodytext: BODY });
+        const ordinaryOffer = (unlockFn.mock.calls[0]![1] as Record<string, any>).clientPublicKey;
+        const grantOffer = JSON.parse(String(shareFetch.mock.calls[0]![1]!.body)).clientPublicKey;
+        expect(grantOffer).toMatchObject({ kty: "EC", crv: "P-256" });
+        expect(grantOffer).toEqual(ordinaryOffer);
     });
 });
 
@@ -441,6 +645,40 @@ describe("v1 share grants", () => {
         expect(content).toEqual({ bodytext: BODY, factbox: FACTBOX });
         const sealed = JSON.parse(String(shareFetch.mock.calls[0]![1]!.body)).sealed;
         expect(sealed.contentKeys.map((entry: { contentName: string }) => entry.contentName)).toEqual(["factbox"]);
+    });
+
+    it("rejects with dca_not_delivered carrying the grant's refusal", async () => {
+        const root = await setupArticle("article-1", [premiumBody, plusFactbox]);
+        const unlockFn = issuerUnlockFn({ accessGroups: ["premium"] });
+        const shareFetch = vi.fn(async () => new Response(null, { status: 403 }));
+        const events: Array<Record<string, unknown>> = [];
+        const onError = (e: Event) => events.push((e as CustomEvent).detail);
+        document.addEventListener("dca:error", onError);
+
+        const err: any = await client({ unlockFn, shareFetch, wrapKeyCache: false })
+            .processPage({ root, shareToken: "a.b.c" })
+            .then(() => null, (e: unknown) => e);
+        document.removeEventListener("dca:error", onError);
+
+        expect(err.code).toBe("dca_not_delivered");
+        expect(err.details.missing).toEqual(["factbox"]);
+        expect(err.details.unlock).toMatchObject({ status: 200, notDelivered: [{ accessGroup: "plus", reason: "denied" }] });
+        expect(err.details.grant).toMatchObject({ status: 403 });
+        expect(events).toEqual([{ contentId: "article-1", stage: "decrypt", message: err.message }]);
+    });
+
+    it("rejects with dca_not_delivered whose cause is the failed grant request", async () => {
+        const root = await setupArticle("article-1", [premiumBody, plusFactbox]);
+        const networkDown = new TypeError("Failed to fetch");
+        const shareFetch = vi.fn().mockRejectedValue(networkDown);
+
+        const err: any = await client({ unlockFn: issuerUnlockFn({ accessGroups: ["premium"] }), shareFetch, wrapKeyCache: false })
+            .processPage({ root, shareToken: "a.b.c" })
+            .then(() => null, (e: unknown) => e);
+
+        expect(err.code).toBe("dca_not_delivered");
+        expect(err.cause).toBe(networkDown);
+        expect(err.details.grant).toEqual({ error: networkDown });
     });
 
     it("does not present the grant when the ordinary unlock opened everything", async () => {

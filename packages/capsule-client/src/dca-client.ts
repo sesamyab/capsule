@@ -329,18 +329,7 @@ export class DcaClient {
         this.accessCheck = options.accessCheck;
         this.paywallFn = options.paywallFn;
         this.v1 = new DcaV1Reader({
-            post: async (url, body) => {
-                if (this.unlockFn) return this.unlockFn(url, body);
-                const response = await this.fetchFn(url, {
-                    method: "POST",
-                    headers: { "Content-Type": "application/json" },
-                    body: JSON.stringify(body),
-                });
-                if (!response.ok) {
-                    throw new Error(`DCA unlock failed: ${response.status} ${response.statusText}`);
-                }
-                return response.json();
-            },
+            post: (url, body) => this.postUnlock(url, body),
             shareFetch: options.shareFetch ?? globalThis.fetch.bind(globalThis),
             unlockUrls: { ...options.unlockUrls },
             retention: options.wrapKeyCache === false
@@ -429,11 +418,16 @@ export class DcaClient {
             body.clientPublicKey = await this.getPublicKey();
         }
 
+        return this.postUnlock(issuerEntry.unlockUrl, body);
+    }
+
+    /** POST one unlock request through `unlockFn`, else `fetch`; throws on a non-2xx answer. */
+    private async postUnlock(unlockUrl: string, body: unknown): Promise<DcaUnlockResponse> {
         if (this.unlockFn) {
-            return this.unlockFn(issuerEntry.unlockUrl, body);
+            return this.unlockFn(unlockUrl, body);
         }
 
-        const response = await this.fetchFn(issuerEntry.unlockUrl, {
+        const response = await this.fetchFn(unlockUrl, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify(body),
