@@ -1,122 +1,134 @@
 # sesamy/capsule-publisher
 
-PHP port of the Capsule (DCA) CMS publisher. Lets PHP applications — primarily WordPress plugins — encrypt content into the same wire format produced by [`@sesamy/capsule-server`](../capsule-server) so that any DCA-compatible issuer (including the JS issuer in this repo) can unlock it.
+A [DCA v1](https://github.com/publishlab/delegated-content-access) publisher for PHP, mainly for WordPress plugins. Its pages are wire-identical to those of [`@sesamy/capsule-server`](../capsule-server) 1.0 (`createDcaPublisher`): the same configuration, the same validation, the same `dca-data` and `dca-sealed-content` markup and the same share grants. Any DCA v1 issuer and reader opens them, including `@sesamy/capsule` and sesamy-js.
 
-Mirrors the `createDcaPublisher` surface from the JS package:
-
-- `Publisher::render()` — encrypts content, derives wrapKeys, wraps key material for issuers (ECDH-P256 + RSA-OAEP), signs the resourceJWT, and emits a DCA v0.10 manifest plus a ready-to-embed `<script>` tag.
-- `Publisher::createShareLinkToken()` — publisher-signed ES256 share link JWTs.
-- `PublisherJwks::buildPublisherJwksDocument()` — the JWKS document the plugin serves at `.well-known/dca-publishers.json`.
-- `IssuerJwksResolver` — fetches + caches issuer encryption keys from a JWKS URL.
+This is version 2.0.0. Packagist reads versions from git tags: 2.0.0 is published when the `v2.0.0` tag is pushed at release. Until then the latest tag, `v1.0.0`, is the DCA 0.10 publisher. See [CHANGELOG.md](CHANGELOG.md).
 
 ## Installation
 
 ```bash
-composer require sesamy/capsule-publisher
+composer require sesamy/capsule-publisher:^2.0
 ```
 
-Requires PHP 8.1+ with `ext-openssl`, `ext-json`, `ext-hash`. RSA-OAEP-SHA256 wrapping uses [phpseclib3](https://github.com/phpseclib/phpseclib) (PHP's bundled OpenSSL only exposes OAEP-SHA1).
-
-The package is published to Packagist as [`sesamy/capsule-publisher`](https://packagist.org/packages/sesamy/capsule-publisher). Source lives in this monorepo under `packages/capsule-publisher-php/`; a root `composer.json` + `.gitattributes export-ignore` rules ship just the PHP code to Composer consumers (the JS workspace stays out of `vendor/`).
+Requires PHP 8.1 or later with `ext-openssl`, `ext-json` and `ext-hash`. There are no other dependencies.
 
 ## Quick example
 
 ```php
-use Sesamy\Capsule\Publisher\{Publisher, PublisherConfig, RenderOptions, ContentItem, IssuerConfig};
+use Sesamy\Capsule\Publisher\{ContentItem, IssuerConfig, Publisher, PublisherConfig, RenderOptions};
 
 $publisher = new Publisher(new PublisherConfig(
-    domain: 'www.news-site.com',
-    signingKeyPem: getenv('PUBLISHER_ES256_PRIVATE_KEY'),
-    rotationSecret: getenv('ROTATION_SECRET'),   // base64
-    signingKeyId: '2025-10',
+    origin: 'https://www.acme-news.example',
+    signingKeyPem: getenv('PUBLISHER_SIGNING_KEY'),    // ES256 (P-256) private key, PEM
+    signingKid: getenv('PUBLISHER_SIGNING_KID'),
+    issuers: [
+        new IssuerConfig(
+            issuerName: 'sesamy',
+            keyId: getenv('SESAMY_ISSUER_KEY_ID'),
+            publicKeyPem: getenv('SESAMY_ISSUER_PUBLIC_KEY'), // ECDH P-256 or RSA, SPKI PEM
+        ),
+    ],
+    periodKeySecret: getenv('PERIOD_KEY_SECRET'),      // 32 random bytes, base64 or base64url
 ));
 
 $result = $publisher->render(new RenderOptions(
     resourceId: 'article-123',
-    contentItems: [
-        new ContentItem('bodytext', '<p>Premium body…</p>', scope: 'premium'),
-    ],
-    issuers: [
-        new IssuerConfig(
-            issuerName: 'sesamy',
-            unlockUrl: 'https://api.sesamy.com/unlock',
-            publicKeyPem: getenv('SESAMY_ECDH_PUBLIC_KEY'),
-            keyId: '2025-10',
-            scopes: ['premium'],
-        ),
-    ],
-    resourceData: ['title' => 'Hello'],
+    data: ['entitlementScopes' => ['sid:acme-plus-monthly']],
+    items: [new ContentItem('bodytext', '<p>Premium article body</p>', accessGroups: ['premium'])],
 ));
 
-echo $result->manifestScript;          // <script type="application/json" class="dca-manifest">…</script>
-$json = $result->jsonString();         // canonical manifest JSON
+echo $result->markup; // <script type="application/json" class="dca-data">…</script> and the dca-sealed-content carrier
 ```
 
-## Deployment modes
-
-The `rotationSecret` lifecycle depends on which issuer you're talking to.
-
-- **OSS issuer (`@sesamy/capsule-server`'s `createDcaIssuer`)** — the publisher derives wrapKeys via HKDF and wraps them with the issuer's public key. The `rotationSecret` never leaves the publisher; the issuer unwraps with its own private key.
-- **Hosted Sesamy issuer at `api2.sesamy.com/capsule/vendors/{vendor}/unlock`** — the issuer derives wrapKeys server-side from a vendor-scoped rotationSecret stored alongside the vendor's keys, and ignores the publisher's wrapped wrapKey blobs on the wire. In this mode the publisher's `rotationSecret` **must match** the value Sesamy has on file for your vendor; coordinate it via the vendor onboarding flow. A locally generated random secret will produce wrapKey bytes that don't match anything the issuer returns and the client will fail with `"DCA: could not unwrap contentKey — no matching wrapKey"`.
-
-For a WordPress plugin targeting the hosted issuer, treat `ROTATION_SECRET` as a setting the operator pastes during onboarding (alongside the vendor id), not a value the plugin generates. Use `PublisherConfig::vendorId` to derive the unlock URL and JWKS URI from a single input:
+## API
 
 ```php
-$publisher = new Publisher(new PublisherConfig(
-    domain: 'www.news-site.com',
-    signingKeyPem: getenv('PUBLISHER_ES256_PRIVATE_KEY'),
-    rotationSecret: getenv('SESAMY_ROTATION_SECRET'),  // shared with Sesamy
-    vendorId: 'ehandel',                                // see PublisherConfig::sesamyUnlockUrl() / sesamyJwksUri()
-));
+new Publisher(PublisherConfig $config)                 // every configuration and key error throws PublisherException here
+Publisher::render(RenderOptions $options): RenderResult
+Publisher::createShareGrant(ShareGrantOptions $options): string
+
+new PublisherConfig(string $origin, string $signingKeyPem, string $signingKid, array $issuers,
+                    ?string $periodKeySecret = null, int $periodMinutes = 60)
+new IssuerConfig(string $issuerName, string $keyId, string $publicKeyPem, ?array $limits = null)
+new RenderOptions(string $resourceId, array|stdClass $data, array $items)
+new ContentItem(string $name, string $value, string $contentType = 'text/html', array $accessGroups = [])
+RenderResult { array $dcaData; array $sealedContent; string $markup }
+new ShareGrantOptions(string $resourceId, array $contentNames, ?int $expiresInSeconds = null,
+                      ?DateTimeInterface $expiresAt = null, ?DateTimeInterface $notBefore = null,
+                      ?string $issuingAuthority = null, string|array|null $audience = null)
+
+Jwks\PublisherJwks::buildPublisherJwksDocument(array $keys): array    // the publisher's signing-key JWKS
+Jwks\IssuerJwksResolver::getActiveIssuerKeys(string $url): array       // [{kid, algorithm, publicKeyPem}], cached
+Exceptions\PublisherException
 ```
 
-## Compatibility tests
+Everything under `Dca\`, `Crypto\` and `TestSources` is internal.
 
-This package is locked to DCA manifest version `0.10`, the format of `@sesamy/capsule-server` 0.x. `@sesamy/capsule-server` 1.0 moved to DCA v1, so the PHP ↔ JS interop loop that regenerated fixtures from the JS package is gone.
+### Configuration
 
-### Frozen 0.10 fixtures ([tests/InteropFixturesTest.php](tests/InteropFixturesTest.php), [tests/StaticFixturesTest.php](tests/StaticFixturesTest.php))
+- `origin` is the canonical https origin of the site: scheme, lowercase host and a non-default port, with no trailing slash. It is signed into every page. IPv6 literals are refused.
+- `signingKeyPem` signs every resourceJWT and share grant, under `signingKid`. Publish its public half with `PublisherJwks` so the issuer can verify it.
+- `periodKeySecret` is 32 random bytes, unique to the site and the same on every node that renders for it. It never leaves the publisher. Period keys are derived from it with the canonical chain-key construction of the DCA chain-key profile (one chain per UTC day), so every node derives the same key for an (access group, period). It is required when an item names `accessGroups`. Changing it, or `periodMinutes`, starts a new set of period keys: readers holding old ones ask the issuer again.
+- `periodMinutes` divides 1440 and is at least 5 (at most 288 periods a day). A page carries the period key of the current period and the next one.
+- Each issuer gets every item's content key and every access group's period keys. Its algorithm is read from its key: ECDH P-256 or RSA-OAEP (2048 bits or more). `limits` (`maxEntries` 16, `maxEntriesPerGroup` 4, `maxBodyBytes` 65536 by default) are the caps the issuer accepts on one unlock request; a render that would exceed them throws.
 
-[tests/fixtures/](tests/fixtures/) holds fixtures emitted by the 0.x JS publisher, committed and frozen. PHPUnit validates them byte-for-byte:
+### Render input
 
-| Fixture                            | What PHP asserts                                                         |
-| ---------------------------------- | ------------------------------------------------------------------------ |
-| `hkdf.json`                        | `Hkdf::sha256()` output equals JS `hkdf()` for shared inputs             |
-| `derive-wrap-key.json`             | `Rotation::deriveWrapKey()` matches JS for `(rotationSecret, scope, kid)`|
-| `publisher-jwk.json`               | `PublisherJwks::buildPublisherJwk()` produces the same JWK from same PEM |
-| `js-rendered-manifest-ecdh.json`   | PHP unwraps the contentKey (ECDH-P256) and AES-decrypts the body         |
-| `js-rendered-manifest-rsa.json`    | PHP unwraps the contentKey (RSA-OAEP-SHA256) and AES-decrypts the body   |
+- `contentName` (`ContentItem::$name`) and access groups follow the DCA identifier grammar: a letter, then letters, digits, `_`, `:` or `-`, at most 64 characters. `resourceId` is any non-empty UTF-8 string.
+- `ContentItem::$value` is sealed as the bytes given. PHP does not tell text from bytes, so pass text as UTF-8.
+- `data` is signed into the resourceJWT. It is an associative array or a `stdClass`. Below the root, a list array is a JSON array and an empty array is `[]`; write an empty object as `new \stdClass()`. The Sesamy issuer reads `entitlementScopes` (a list of non-empty strings), `paywallUrl` and `resourceUrl` (https URLs), which are checked when present.
+- JSON is written as `JSON.stringify` writes it, except that a float may be spelled differently with the same value (`1.0e+25` for `1e+25`).
 
-[tests/fixtures/static/](tests/fixtures/static/) holds pinned known-answer vectors from the same 0.x publisher.
+### Share grants
 
-If they ever have to be regenerated, do it from the last 0.x tag of `@sesamy/capsule-server`, whose scripts produced them; the current JS package cannot.
+`createShareGrant()` mints a `dca-share+jwt` recipient grant (DCA recipient-grant unlock profile) for 1 to 64 items of one resource, signed with the publisher's key and kid. Give exactly one of `expiresInSeconds` and `expiresAt`. The caller must already have decided that this resource and these items may be shared for that long.
 
-### CI
+## Migrating the WordPress plugin from 1.x
 
-[.github/workflows/php-ci.yml](../../.github/workflows/php-ci.yml) runs PHPUnit on every PR, over PHP 8.1 / 8.2 / 8.3 / 8.4.
+1.x wrote DCA 0.10 pages; 2.0 writes DCA v1 pages. sesamy-js reads both formats, so sites can move one at a time, and pages cached under 0.10 keep opening after a site switches. Switch a site once the Sesamy issuer answers DCA v1 unlock requests for its vendor.
 
-## Development
+| 1.x | 2.0 |
+| --- | --- |
+| `PublisherConfig(domain: publisher_domain(), …)` | `PublisherConfig(origin: 'https://' . publisher_domain(), …)`, the canonical https origin |
+| `signingKeyId:` (optional) | `signingKid:` (required). Keep the stored `signing_key_id` and signing key: the publisher JWKS document is unchanged |
+| `rotationSecret:` | `periodKeySecret:`. Generate a new per-site secret (`random_bytes(32)`, stored base64url) rather than reusing `rotation_secret`; it is never shared with Sesamy |
+| `issuerJwksResolver:` on the config, `IssuerConfig(issuerName, unlockUrl, jwksUri, scopes)` per render | `issuers:` on the config: `IssuerConfig('sesamy', keyId, publicKeyPem)`. Get `kid` and `publicKeyPem` from `IssuerJwksResolver::getActiveIssuerKeys($jwksUrl)`. The unlock URL is reader configuration, no longer on the page |
+| `ContentItem(contentName: $pass_sku, content: $content)` with the pass as the scope | `ContentItem($contentName, $content, accessGroups: [$group])`. Put the pass in `data.entitlementScopes`. Names must fit the identifier grammar, so a pass SKU that does not needs a mapping |
+| `RenderOptions(resourceId, contentItems, issuers, resourceData)` | `RenderOptions(resourceId, data, items)` |
+| `$result->manifestScript` (one `dca-manifest` script), `$result->manifest`, `jsonString()` | `$result->markup` (the `dca-data` and `dca-sealed-content` scripts), `$result->dcaData`, `$result->sealedContent` |
+| `createShareLinkToken(ShareLinkOptions)` | `createShareGrant(ShareGrantOptions)` |
+| `Dca\Rotation`, `Dca\Wrap` | removed; the plugin's debug marker that calls `Rotation` goes with them |
+| `IssuerJwksResolver` algorithm `ECDH-P256` / `RSA-OAEP` | `ecdh-p256` / `rsa-oaep`; the key's own type decides the envelope |
 
-Run from the repo root (composer.json lives there so the JS workspace and PHP package can stay in lockstep):
+What changes in key material: the per-site `periodKeySecret` replaces `rotationSecret`; the signing key and kid stay; the issuer's key is now pinned per configuration as `keyId` plus SPKI PEM, and a new issuer key is a new `IssuerConfig` (rebuild the `Publisher`).
+
+## Tests
 
 ```bash
-composer install
-composer test                  # PHPUnit (uses the committed fixtures)
+composer test      # PHPUnit, from the repository root
 ```
+
+- `SealFactoryFixturesTest` replays the upstream Sealer factory records (`test-fixtures/dca-v1/…/seal-factory-*.json`) byte for byte with their clock and random stream, as `@sesamy/capsule-server` does: the signed header and payload, every sealed item and every period-key wrap. The period-key records expect the canonical period keys of a fixed secret in place of their fixed keys.
+- `PeriodKeyVectorsTest` checks every case of `test-fixtures/sesamy/period-keys-v1.json`, directly and through the keys sealed to an issuer.
+- `UpstreamVectorsTest` replays the upstream chain-key primitive, BIND and envelope vectors and the spec's wrap-nonce examples.
+- `PublisherConfigTest`, `PublisherRenderTest` and `ShareGrantTest` mirror the JS publisher's tests against an independent implementation of the spec in `tests/Helpers/Spec.php`.
+
+The round trip in [interop/](interop/) renders pages and a share grant with PHP and opens them with the JS reference issuer, `@sesamy/capsule`'s `DcaClient` and the reference recipient-grant verifier. It needs `php`, Node and `pnpm install`:
+
+```bash
+pnpm --filter @sesamy/capsule exec vitest run --config ../capsule-publisher-php/interop/vitest.config.mjs
+```
+
+[.github/workflows/php-ci.yml](../../.github/workflows/php-ci.yml) runs PHPUnit on PHP 8.1 to 8.4 and the round trip on PHP 8.1 and Node 22.
 
 ## Releasing
 
-Releases are published to Packagist automatically — Packagist watches this repo and treats any tag matching `vX.Y.Z` as a release of `sesamy/capsule-publisher`. The JS packages use Changesets and tag as `@sesamy/capsule-server@x.y.z`, which Packagist ignores entirely, so there's no collision.
+Packagist treats any `vX.Y.Z` tag as a release of `sesamy/capsule-publisher`; the JS packages tag as `@sesamy/capsule-server@x.y.z`, which Packagist ignores. To release 2.0.0, once `composer test` and the PHP CI workflow are green on `main`:
 
-To cut a PHP release:
-
-1. Make sure `composer test` (and the PHP CI workflow) is green on `main`.
-2. Decide the next version following SemVer (`vMAJOR.MINOR.PATCH`).
-3. Tag and push:
-   ```bash
-   git tag v0.1.0
-   git push origin v0.1.0
-   ```
-4. Packagist picks up the tag within a minute or two. Verify at <https://packagist.org/packages/sesamy/capsule-publisher>.
+```bash
+git tag v2.0.0
+git push origin v2.0.0
+```
 
 Initial Packagist setup (one-time, manual):
 
