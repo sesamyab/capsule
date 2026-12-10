@@ -157,6 +157,8 @@ export interface DcaTestSources {
 }
 
 const PERIOD_KEY_SECRET_BYTES = 32;
+// The reference's RSA-OAEP floor (keySealing.js), checked at configuration.
+const RSA_MIN_MODULUS_BITS = 2048;
 // One chain window per UTC day. Fixed, because it enters every period key:
 // changing it, like changing the secret or periodMinutes, starts a new
 // generation whose keys differ from the old ones.
@@ -204,18 +206,28 @@ async function importIssuerKey(issuer: DcaIssuerConfig): Promise<IssuerConfig> {
         ["rsa-oaep", importRsaPublicKey],
     ] as const;
     for (const [algorithm, importKey] of candidates) {
+        let publicKey: WebCryptoKey;
         try {
-            const publicKey = await importKey(der);
-            return {
-                issuerName: issuer.issuerName,
-                keyId: issuer.keyId,
-                algorithm,
-                publicKey,
-                ...(issuer.limits !== undefined ? { limits: issuer.limits } : {}),
-            };
+            publicKey = await importKey(der);
         } catch {
-            // try the next algorithm
+            continue; // try the next algorithm
         }
+        // The reference only refuses a short RSA key when it first seals to it,
+        // i.e. on every render; refuse it here with the configuration errors.
+        const modulusLength = (publicKey.algorithm as { modulusLength?: number }).modulusLength;
+        if (algorithm === "rsa-oaep" && !(Number(modulusLength) >= RSA_MIN_MODULUS_BITS)) {
+            return fail(
+                `issuer "${issuer.issuerName}" publicKeyPem is an RSA key of ${modulusLength} bits; ` +
+                    `at least ${RSA_MIN_MODULUS_BITS} are required`,
+            );
+        }
+        return {
+            issuerName: issuer.issuerName,
+            keyId: issuer.keyId,
+            algorithm,
+            publicKey,
+            ...(issuer.limits !== undefined ? { limits: issuer.limits } : {}),
+        };
     }
     return fail(`issuer "${issuer.issuerName}" publicKeyPem is not an ECDH P-256 or RSA SPKI public key`);
 }

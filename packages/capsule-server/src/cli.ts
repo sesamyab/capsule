@@ -44,9 +44,16 @@ function parseArgs(argv: string[]): ParsedArgs {
     return { subcommand, format, help };
 }
 
-/** A key id naming the day the key was made, e.g. "sign-2026-12-10". */
+/**
+ * A key id naming the day the key was made, plus a random suffix so two keys
+ * made the same day (e.g. a same-day rotation) never share an id,
+ * e.g. "sign-2026-12-10-3fa9c21b".
+ */
 function keyId(prefix: string): string {
-    return `${prefix}-${new Date().toISOString().slice(0, 10)}`;
+    const suffix = Array.from(globalThis.crypto.getRandomValues(new Uint8Array(4)), (b) =>
+        b.toString(16).padStart(2, "0"),
+    ).join("");
+    return `${prefix}-${new Date().toISOString().slice(0, 10)}-${suffix}`;
 }
 
 function periodKeySecret(): string {
