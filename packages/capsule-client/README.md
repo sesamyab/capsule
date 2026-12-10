@@ -33,7 +33,7 @@ if (hasDcaContent()) {
 
 ### DCA v1 pages
 
-A v1 page does not say where to unlock it, so give the client each issuer's unlock endpoint:
+A v1 page does not say where to unlock it, so give the client each issuer's unlock endpoint. It must be an absolute `https` URL; an `http` URL is refused:
 
 ```typescript
 const client = new DcaClient({
@@ -43,7 +43,7 @@ const content = await client.processPage();
 client.renderToPage(content);
 ```
 
-One root holds one v1 article: a root with two `dca-data` carriers is refused. On a page with several articles, pass each article element as `root`, to `processPage` and to `renderToPage`:
+One root holds one v1 article: a root with two `dca-data` carriers is refused. With the default `root` (`document`), `processPage` therefore needs a document with a single v1 article. On a page with several articles, pass each article element as `root`, to `processPage` and to `renderToPage`:
 
 ```typescript
 for (const article of document.querySelectorAll("article[publisher-content-id]")) {
@@ -52,7 +52,30 @@ for (const article of document.querySelectorAll("article[publisher-content-id]")
 }
 ```
 
-`processPage` opens what keys the client already holds, sends one unlock request to the issuer for the rest, and, when there is a share token, presents it for whatever is still locked (see [Share links on v1 pages](#share-links-on-v1-pages)). It resolves with every item opened or rejects: if the unlock request threw, it rejects with that same error, so an `unlockFn` can attach the issuer's paywall details to it.
+`processPage` opens what keys the client already holds, sends one unlock request to the issuer for the rest, and, when there is a share token, presents it for whatever is still locked (see [Share links on v1 pages](#share-links-on-v1-pages)). It resolves with every item opened or rejects:
+
+- If the unlock request threw, it rejects with that same error, so an `unlockFn` can attach the issuer's paywall details to it.
+- If items are still locked otherwise (the issuer answered but withheld some keys, or a share grant was refused), it rejects with an `Error` whose `code` is `"dca_not_delivered"`. Its `details` say what is missing and what the issuer reported; when a share-grant request failed, that error is also its `cause`.
+
+```typescript
+try {
+  client.renderToPage(await client.processPage({ root }), root);
+} catch (err) {
+  if (err.code === "dca_not_delivered") {
+    // err.details.missing: content names still locked
+    // err.details.unlock: { status, accepted, notDelivered, issues, errors }, or { skipped }
+    // err.details.grant: { status, body } for a refused grant, or { error } for a failed request
+  }
+}
+```
+
+`notDelivered` lists the access groups the issuer withheld, as `{ accessGroup, reason: "denied" | "unavailable" }`, when the issuer reports them. The same error is reported in the `dca:error` event, at stage `decrypt`.
+
+With no `issuerName` option, the client asks the first issuer in the page's `issuerData` that has an `unlockUrls` entry, and otherwise the first issuer listed.
+
+#### Testing under jsdom
+
+The reference client tells a wrong key from other failures with `instanceof DOMException`. jsdom replaces the global `DOMException`, while Node's WebCrypto throws Node's own, so under a jsdom test environment a wrong key fails the page instead of falling back to the issuer. Restore Node's `DOMException` in such a setup, as `src/__tests__/dca-v1.test.ts` does. Browsers are not affected.
 
 ### Step-by-Step (0.10 pages)
 
@@ -124,7 +147,7 @@ const content = await client.decrypt(page, "bodytext", keys);
 | ------ | ---- | ------- | ----------- |
 | `fetch` | `typeof fetch` | `globalThis.fetch` | Custom fetch function (e.g. for adding auth headers) |
 | `unlockFn` | `(url, body) => Promise<DcaUnlockResponse>` | — | Custom unlock function (replaces fetch-based unlock). Must throw on a refused unlock. On v1 pages `body` is the v1 unlock request and the resolved value is the issuer's v1 JSON response. |
-| `unlockUrls` | `Record<string, string>` | `{}` | v1 pages: each issuer's unlock endpoint, by issuer name. A v1 page carries none, so without an entry the unlock fails. |
+| `unlockUrls` | `Record<string, string>` | `{}` | v1 pages: each issuer's unlock endpoint (absolute `https`), by issuer name. A v1 page carries none, so without an entry the unlock fails. |
 | `shareFetch` | `typeof fetch` | `globalThis.fetch` | v1 pages: the fetch used only to present a share grant. See [Share links on v1 pages](#share-links-on-v1-pages). |
 | `wrapKeyCache` | `DcaWrapKeyCache \| false` | see [Key retention](#key-retention) | Key retention across pages. Pass `false` to disable, or supply a custom cache. |
 | `clientBound` | `boolean` | `false` | Client-bound transport: RSA-OAEP on 0.10 pages, ECDH P-256 on v1 pages |
@@ -250,7 +273,7 @@ On **v1 pages** the client keeps the period keys the issuer returns, so the next
 
 | `wrapKeyCache` | v1 period keys |
 | -------------- | -------------- |
-| omitted | kept in `localStorage`, across page loads (in memory when `clientBound: true`, because client-bound keys are non-extractable handles) |
+| omitted | kept in `localStorage` under `dca.periodKeys.*`, across page loads (in memory when `clientBound: true`, because client-bound keys are non-extractable handles). If the stored keys cannot be read back, the client clears them and, failing that, keeps keys in memory for that call: storage never fails an unlock. |
 | `false` | not kept between `processPage` calls: every call sends an unlock request. Use this when every unlock must reach the issuer, for example to evaluate access policy or count reads. |
 | a custom `DcaWrapKeyCache` | kept in memory for the life of the `DcaClient`. A `DcaWrapKeyCache` cannot hold v1 keys; it applies to 0.10 pages only. |
 
