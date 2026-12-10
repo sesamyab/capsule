@@ -1,0 +1,4 @@
+# Vendored upstream code and fixtures, kept byte-identical (see each folder's README)
+packages/capsule-server/src/vendor/
+packages/capsule-server/test-vendor/
+packages/capsule-server/test-fixtures/
