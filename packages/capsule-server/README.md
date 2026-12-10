@@ -2,6 +2,8 @@
 
 Server-side **DCA (Delegated Content Access)** library — encrypt content for publishers and handle unlock requests for issuers.
 
+> **Moving to the DCA standard.** This package implements Capsule's pre-standard wire format (`version: "0.10"`). Capsule is moving to the [DCA v1 specification](https://github.com/publishlab/delegated-content-access); see the [repository README](https://github.com/sesamyab/capsule#moving-to-the-dca-standard).
+
 For the full architecture walkthrough, see the [server docs](https://capsule.sesamy.dev/docs/server).
 
 ## Installation

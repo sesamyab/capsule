@@ -1,7 +1,7 @@
 {
   "name": "@sesamy/capsule",
   "version": "0.13.0",
-  "description": "Client-side decryption library for Capsule - Secure article unlocking using Web Crypto API",
+  "description": "Browser client for Capsule, Sesamy's Delegated Content Access (DCA) implementation: unlock and decrypt encrypted articles with the Web Crypto API",
   "main": "dist/index.js",
   "module": "dist/index.mjs",
   "types": "dist/index.d.ts",

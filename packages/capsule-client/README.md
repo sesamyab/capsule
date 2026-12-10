@@ -2,6 +2,8 @@
 
 Browser-side **DCA (Delegated Content Access)** client — parse encrypted pages, call issuer unlock endpoints, and decrypt content.
 
+> **Moving to the DCA standard.** This package implements Capsule's pre-standard wire format (`version: "0.10"`). Capsule is moving to the [DCA v1 specification](https://github.com/publishlab/delegated-content-access); see the [repository README](https://github.com/sesamyab/capsule#moving-to-the-dca-standard).
+
 ## Installation
 
 ```bash
