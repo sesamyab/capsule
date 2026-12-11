@@ -4,65 +4,64 @@ declare(strict_types=1);
 
 namespace Sesamy\Capsule\Publisher\Crypto;
 
-use phpseclib3\Crypt\PublicKeyLoader;
-use phpseclib3\Crypt\RSA;
-use phpseclib3\Crypt\RSA\PublicKey as RsaPublicKey;
+use OpenSSLAsymmetricKey;
 use Sesamy\Capsule\Publisher\Exceptions\PublisherException;
 
 /**
- * RSA-OAEP-SHA256 encryption.
+ * RSA-OAEP with SHA-256, MGF1-SHA-256 and an empty label.
  *
- * PHP's openssl_public_encrypt() with OPENSSL_PKCS1_OAEP_PADDING is hardcoded
- * to OAEP-SHA1, which does not match WebCrypto's RSA-OAEP-SHA256 default. We
- * use phpseclib3 — the standard pure-PHP crypto library — so the wrap blob
- * decrypts byte-for-byte against `crypto.subtle.decrypt({name:"RSA-OAEP"})`.
- *
- * The optional $label argument matches WebCrypto's `label` parameter (used by
- * the publisher to bind RSA-OAEP wrap blobs to the scope AAD).
+ * ext-openssl pads OAEP with SHA-1 only (before PHP 8.5), so EME-OAEP
+ * encoding (RFC 8017 §7.1.1) is done here and openssl performs the raw
+ * public-key operation under OPENSSL_NO_PADDING.
  */
 final class RsaOaep
 {
-    public static function encrypt(string $plaintext, string $publicKeyPem, ?string $label = null): string
+    private const HASH_BYTES = 32;
+
+    /**
+     * @param int $modulusBytes the modulus width k in bytes, the ciphertext width
+     */
+    public static function encrypt(string $message, OpenSSLAsymmetricKey $publicKey, int $modulusBytes): string
     {
-        $key = PublicKeyLoader::load($publicKeyPem);
-        if (!$key instanceof RsaPublicKey) {
-            throw new \InvalidArgumentException('RSA-OAEP requires an RSA public key');
+        $encoded = self::encode($message, $modulusBytes, random_bytes(self::HASH_BYTES));
+        $ciphertext = '';
+        if (!openssl_public_encrypt($encoded, $ciphertext, $publicKey, OPENSSL_NO_PADDING)) {
+            throw new PublisherException('RSA-OAEP encryption failed');
         }
-
-        $configured = $key
-            ->withHash('sha256')
-            ->withMGFHash('sha256')
-            ->withPadding(RSA::ENCRYPTION_OAEP)
-            ->withLabel($label ?? '');
-
-        try {
-            return $configured->encrypt($plaintext);
-        } catch (\Throwable $e) {
-            throw new PublisherException('RSA-OAEP encryption failed: ' . $e->getMessage(), 0, $e);
+        if (strlen($ciphertext) !== $modulusBytes) {
+            throw new PublisherException('RSA-OAEP produced ' . strlen($ciphertext) . " bytes, expected $modulusBytes");
         }
+        return $ciphertext;
     }
 
     /**
-     * Decrypt — used only by tests and consumers that hold the issuer's private key.
+     * EME-OAEP encoding, RFC 8017 §7.1.1 step 2, with an empty label.
      */
-    public static function decrypt(string $ciphertext, string $privateKeyPem, ?string $label = null): string
+    public static function encode(string $message, int $modulusBytes, string $seed): string
     {
-        $key = PublicKeyLoader::load($privateKeyPem);
-        // Allow either a private key directly or PrivateKey/PublicKey loader.
-        if (!$key instanceof \phpseclib3\Crypt\RSA\PrivateKey) {
-            throw new \InvalidArgumentException('RSA-OAEP decrypt requires an RSA private key');
+        $hLen = self::HASH_BYTES;
+        $mLen = strlen($message);
+        if ($mLen > $modulusBytes - 2 * $hLen - 2) {
+            throw new \InvalidArgumentException('message too long for RSA-OAEP');
         }
-
-        $configured = $key
-            ->withHash('sha256')
-            ->withMGFHash('sha256')
-            ->withPadding(RSA::ENCRYPTION_OAEP)
-            ->withLabel($label ?? '');
-
-        try {
-            return $configured->decrypt($ciphertext);
-        } catch (\Throwable $e) {
-            throw new PublisherException('RSA-OAEP decryption failed: ' . $e->getMessage(), 0, $e);
+        if (strlen($seed) !== $hLen) {
+            throw new \InvalidArgumentException("OAEP seed must be $hLen bytes");
         }
+        $lHash = hash('sha256', '', true);
+        $ps = str_repeat("\x00", $modulusBytes - $mLen - 2 * $hLen - 2);
+        $db = $lHash . $ps . "\x01" . $message;
+        $maskedDb = $db ^ self::mgf1($seed, $modulusBytes - $hLen - 1);
+        $maskedSeed = $seed ^ self::mgf1($maskedDb, $hLen);
+        return "\x00" . $maskedSeed . $maskedDb;
+    }
+
+    /** MGF1 with SHA-256, RFC 8017 §B.2.1. */
+    private static function mgf1(string $seed, int $length): string
+    {
+        $out = '';
+        for ($counter = 0; strlen($out) < $length; $counter++) {
+            $out .= hash('sha256', $seed . pack('N', $counter), true);
+        }
+        return substr($out, 0, $length);
     }
 }

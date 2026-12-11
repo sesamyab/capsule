@@ -66,12 +66,12 @@ describe("static period-key vectors (test-fixtures/sesamy/period-keys-v1.json)",
         expect(VECTORS.format).toBe("sesamy-period-keys-v1");
         expect(VECTORS.construction).toBe("dca-construction-chain-keys");
         expect(VECTORS.chainsPerDay).toBe(1);
-        expect(VECTORS.cases).toHaveLength(16);
-        expect(new Set(VECTORS.cases.map((c: Case) => c.periodMinutes))).toEqual(new Set([60, 15]));
+        expect(VECTORS.cases).toHaveLength(28);
+        expect(new Set(VECTORS.cases.map((c: Case) => c.periodMinutes))).toEqual(new Set([60, 15, 5, 1440]));
         expect(VECTORS.cases.some((c: Case) => c.t.startsWith("251024T0000"))).toBe(true);
     });
 
-    for (const periodMinutes of [60, 15]) {
+    for (const periodMinutes of [60, 15, 5, 1440]) {
         it(`createDcaPublisher seals exactly these period keys (periodMinutes ${periodMinutes})`, async () => {
             const cases: Case[] = VECTORS.cases.filter((c: Case) => c.periodMinutes === periodMinutes);
             const groups = [...new Set(cases.map((c) => c.accessGroup))];

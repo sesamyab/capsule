@@ -5,12 +5,20 @@ on:
     paths:
       - "composer.json"
       - "packages/capsule-publisher-php/**"
+      - "test-fixtures/**"
+      - "packages/capsule-client/src/**"
+      - "packages/capsule-server/src/**"
+      - "packages/capsule-server/test-vendor/**"
       - ".github/workflows/php-ci.yml"
   push:
     branches: [main]
     paths:
       - "composer.json"
       - "packages/capsule-publisher-php/**"
+      - "test-fixtures/**"
+      - "packages/capsule-client/src/**"
+      - "packages/capsule-server/src/**"
+      - "packages/capsule-server/test-vendor/**"
       - ".github/workflows/php-ci.yml"
 
 jobs:
@@ -46,3 +54,37 @@ jobs:
 
       - name: Run PHPUnit
         run: vendor/bin/phpunit -c packages/capsule-publisher-php/phpunit.xml.dist
+
+  round-trip:
+    # PHP renders pages and mints a share grant; the JS reference issuer,
+    # DcaClient and the recipient-grant verifier open them. The test fails,
+    # never skips, when php cannot run.
+    name: PHP → JS round trip
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup PHP
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: "8.1"
+          extensions: openssl, json, hash
+          coverage: none
+          tools: composer:v2
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22.x"
+          cache: "pnpm"
+
+      - name: Install dependencies
+        run: |
+          pnpm install --frozen-lockfile
+          composer install --no-interaction --prefer-dist --no-progress
+
+      - name: Run the round trip
+        run: php --version && pnpm --filter @sesamy/capsule exec vitest run --config ../capsule-publisher-php/interop/vitest.config.mjs

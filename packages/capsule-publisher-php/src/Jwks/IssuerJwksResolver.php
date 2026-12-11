@@ -4,10 +4,7 @@ declare(strict_types=1);
 
 namespace Sesamy\Capsule\Publisher\Jwks;
 
-use phpseclib3\Crypt\PublicKeyLoader;
-use phpseclib3\Crypt\RSA\PublicKey as RsaPublicKey;
 use Sesamy\Capsule\Publisher\Crypto\Encoding;
-use Sesamy\Capsule\Publisher\Dca\Wrap;
 use Sesamy\Capsule\Publisher\Exceptions\PublisherException;
 
 /**
@@ -21,7 +18,7 @@ use Sesamy\Capsule\Publisher\Exceptions\PublisherException;
  *   - Active key selection: kid present, status != "retired",
  *     `use` is "enc" or absent, EC-P256 with x+y or RSA with n+e.
  *
- * Returned keys are converted to PEM so {@see Wrap::wrap} can use them.
+ * Returned keys are converted to SPKI PEM, ready for {@see \Sesamy\Capsule\Publisher\IssuerConfig}.
  */
 final class IssuerJwksResolver
 {
@@ -189,17 +186,16 @@ final class IssuerJwksResolver
             $y = self::leftPad32(Encoding::fromBase64Url((string) $jwk['y']));
             $raw = "\x04" . $x . $y;
             $pem = self::ecP256RawToPem($raw);
-            return ['kid' => $kid, 'algorithm' => Wrap::ALG_ECDH_P256, 'publicKeyPem' => $pem];
+            return ['kid' => $kid, 'algorithm' => 'ecdh-p256', 'publicKeyPem' => $pem];
         }
 
         if ($kty === 'RSA') {
-            // phpseclib3 accepts JWK natively via PublicKeyLoader.
-            $key = PublicKeyLoader::load($jwk);
-            if (!$key instanceof RsaPublicKey) {
-                throw new PublisherException("JWK with kty=RSA did not load as an RSA public key (kid=$kid)");
+            $n = Encoding::fromBase64Url((string) $jwk['n']);
+            $e = Encoding::fromBase64Url((string) $jwk['e']);
+            if (ltrim($n, "\x00") === '' || ltrim($e, "\x00") === '') {
+                throw new PublisherException("JWK with kty=RSA has an empty modulus or exponent (kid=$kid)");
             }
-            $pem = (string) $key->toString('PKCS8');
-            return ['kid' => $kid, 'algorithm' => Wrap::ALG_RSA_OAEP, 'publicKeyPem' => $pem];
+            return ['kid' => $kid, 'algorithm' => 'rsa-oaep', 'publicKeyPem' => self::rsaSpkiPem($n, $e)];
         }
 
         throw new PublisherException("Unsupported JWK kty=" . var_export($kty, true) . " for kid=$kid");
@@ -221,5 +217,35 @@ final class IssuerJwksResolver
             return $bytes;
         }
         return str_repeat("\x00", 32 - strlen($bytes)) . $bytes;
+    }
+
+    /**
+     * SubjectPublicKeyInfo { rsaEncryption, NULL } around RSAPublicKey { n, e }.
+     */
+    private static function rsaSpkiPem(string $n, string $e): string
+    {
+        $rsaPublicKey = self::der(0x30, self::derInteger($n) . self::derInteger($e));
+        $algorithm = hex2bin('300d06092a864886f70d0101010500');
+        $der = self::der(0x30, $algorithm . self::der(0x03, "\x00" . $rsaPublicKey));
+        return "-----BEGIN PUBLIC KEY-----\n" . chunk_split(base64_encode($der), 64, "\n") . "-----END PUBLIC KEY-----\n";
+    }
+
+    private static function derInteger(string $magnitude): string
+    {
+        $magnitude = ltrim($magnitude, "\x00");
+        if ($magnitude === '' || (ord($magnitude[0]) & 0x80) !== 0) {
+            $magnitude = "\x00" . $magnitude;
+        }
+        return self::der(0x02, $magnitude);
+    }
+
+    private static function der(int $tag, string $content): string
+    {
+        $length = strlen($content);
+        if ($length < 0x80) {
+            return chr($tag) . chr($length) . $content;
+        }
+        $octets = ltrim(pack('N', $length), "\x00");
+        return chr($tag) . chr(0x80 | strlen($octets)) . $octets . $content;
     }
 }

@@ -7,77 +7,38 @@ namespace Sesamy\Capsule\Publisher\Crypto;
 use Sesamy\Capsule\Publisher\Exceptions\PublisherException;
 
 /**
- * AES-256-GCM encryption.
- *
- * Output layout matches WebCrypto: ciphertext is `body || tag` (16-byte tag appended).
+ * AES-GCM encryption with a 12-byte nonce and a 16-byte tag appended to the
+ * ciphertext.
+ * The caller states the key width: 16 bytes for AES-128, 32 for AES-256.
  */
 final class Aes
 {
-    /**
-     * Encrypt with AES-256-GCM.
-     *
-     * @param string      $plaintext raw bytes
-     * @param string      $key       32 raw bytes (AES-256)
-     * @param string      $iv        12 raw bytes
-     * @param string|null $aad       optional additional authenticated data (raw bytes)
-     * @return string ciphertext || tag (length = strlen($plaintext) + 16)
-     */
-    public static function gcmEncrypt(string $plaintext, string $key, string $iv, ?string $aad = null): string
-    {
-        if (strlen($key) !== Random::AES_KEY_SIZE) {
-            throw new \InvalidArgumentException('AES-256-GCM key must be 32 bytes');
-        }
-        if (strlen($iv) !== Random::GCM_IV_SIZE) {
-            throw new \InvalidArgumentException('AES-GCM IV must be 12 bytes');
-        }
+    public const NONCE_BYTES = 12;
+    public const TAG_BYTES = 16;
 
+    public static function gcmEncrypt(string $plaintext, string $key, string $nonce, string $aad = '', int $keyBytes = 16): string
+    {
+        $cipher = self::cipher($key, $nonce, $keyBytes);
         $tag = '';
-        $ciphertext = openssl_encrypt(
-            $plaintext,
-            'aes-256-gcm',
-            $key,
-            OPENSSL_RAW_DATA,
-            $iv,
-            $tag,
-            $aad ?? '',
-            Random::GCM_TAG_LENGTH,
-        );
+        $ciphertext = openssl_encrypt($plaintext, $cipher, $key, OPENSSL_RAW_DATA, $nonce, $tag, $aad, self::TAG_BYTES);
         if ($ciphertext === false) {
-            throw new PublisherException('AES-256-GCM encryption failed: ' . self::lastOpensslError());
+            throw new PublisherException('AES-GCM encryption failed: ' . self::lastOpensslError());
         }
         return $ciphertext . $tag;
     }
 
-    /**
-     * Decrypt AES-256-GCM (used in tests for round-trip).
-     */
-    public static function gcmDecrypt(string $ciphertextWithTag, string $key, string $iv, ?string $aad = null): string
+    private static function cipher(string $key, string $nonce, int $keyBytes): string
     {
-        if (strlen($key) !== Random::AES_KEY_SIZE) {
-            throw new \InvalidArgumentException('AES-256-GCM key must be 32 bytes');
+        if ($keyBytes !== 16 && $keyBytes !== 32) {
+            throw new \InvalidArgumentException("an AES-GCM key is 16 or 32 bytes wide, and this call states $keyBytes");
         }
-        if (strlen($iv) !== Random::GCM_IV_SIZE) {
-            throw new \InvalidArgumentException('AES-GCM IV must be 12 bytes');
+        if (strlen($key) !== $keyBytes) {
+            throw new \InvalidArgumentException('AES-' . ($keyBytes * 8) . "-GCM needs a $keyBytes-byte key, got " . strlen($key));
         }
-        if (strlen($ciphertextWithTag) < Random::GCM_TAG_LENGTH) {
-            throw new \InvalidArgumentException('ciphertext shorter than GCM tag');
+        if (strlen($nonce) !== self::NONCE_BYTES) {
+            throw new \InvalidArgumentException('AES-GCM needs a ' . self::NONCE_BYTES . '-byte nonce, got ' . strlen($nonce));
         }
-        $tag = substr($ciphertextWithTag, -Random::GCM_TAG_LENGTH);
-        $body = substr($ciphertextWithTag, 0, -Random::GCM_TAG_LENGTH);
-
-        $plaintext = openssl_decrypt(
-            $body,
-            'aes-256-gcm',
-            $key,
-            OPENSSL_RAW_DATA,
-            $iv,
-            $tag,
-            $aad ?? '',
-        );
-        if ($plaintext === false) {
-            throw new PublisherException('AES-256-GCM decryption failed: ' . self::lastOpensslError());
-        }
-        return $plaintext;
+        return $keyBytes === 16 ? 'aes-128-gcm' : 'aes-256-gcm';
     }
 
     private static function lastOpensslError(): string

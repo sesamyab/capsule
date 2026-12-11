@@ -4,94 +4,126 @@ declare(strict_types=1);
 
 namespace Sesamy\Capsule\Publisher\Dca;
 
+use OpenSSLAsymmetricKey;
 use Sesamy\Capsule\Publisher\Crypto\EcdsaP256;
 use Sesamy\Capsule\Publisher\Crypto\Encoding;
 use Sesamy\Capsule\Publisher\Exceptions\PublisherException;
 
 /**
- * Compact JWS (JWT) creation with ES256.
+ * Compact ES256 JWS: the resourceJWT and the recipient grant.
  *
- * Mirrors packages/capsule-server/src/dca-jwt.ts. Two signing helpers:
- *   - createJwt(): generic — used for share link tokens.
- *   - createResourceJwt(): wraps DcaResource fields into the standard
- *       JWT claim names (iss/sub/iat/jti).
+ * @internal
  */
 final class Jwt
 {
+    private const SHARE_TYP = 'dca-share+jwt';
+    private const MAX_GRANT_CHARS = 8192;
+    private const MAX_CONTENT_NAMES = 64;
+    private const MAX_IDENTIFIER = 256;
+    private const MAX_SAFE_INTEGER = 9007199254740991;
+
     /**
-     * Encode a JWT header object. The exact JSON shape (and key order)
-     * matters because it becomes part of the signing input.
+     * docs/spec--core-protocol.md §4.1: header {"alg":"ES256","typ":"JWT","kid":kid},
+     * the resource object as the payload, and the ECDSA P-256 / SHA-256
+     * signature in its 64-octet r || s form (RFC 7518 §3.4), not DER.
+     */
+    public static function signResource(array $resource, OpenSSLAsymmetricKey $signingKey, string $kid): string
+    {
+        return self::sign(['alg' => 'ES256', 'typ' => 'JWT', 'kid' => $kid], $resource, $signingKey);
+    }
+
+    /**
+     * docs/spec-profile--recipient-grant-unlock.md §2.1: header
+     * {"typ":"dca-share+jwt","alg":"ES256","kid":kid}; the claims as given, then
+     * a fresh `jti` of 128 random bits. The claims are checked against the
+     * profile before signing, and the token is at most 8192 characters.
      *
-     * Without a kid we emit `{"alg":"ES256","typ":"JWT"}` byte-equal to the
-     * JS implementation's DEFAULT_HEADER_B64.
+     * @param array<string, mixed> $claims
      */
-    private static function encodeHeader(?string $kid): string
+    public static function mintRecipientGrant(array $claims, OpenSSLAsymmetricKey $signingKey, string $kid): string
     {
-        if ($kid === null || $kid === '') {
-            $headerJson = '{"alg":"ES256","typ":"JWT"}';
-        } else {
-            $headerJson = '{"alg":"ES256","typ":"JWT","kid":' . self::jsonString($kid) . '}';
+        if (!self::isIdentifier($kid)) {
+            throw new PublisherException('signed grant needs authorized scope and a configured signing key');
         }
-        return Encoding::toBase64Url($headerJson);
+        if (array_key_exists('jti', $claims)) {
+            throw new PublisherException('the signer generates each grant identifier');
+        }
+        $claims['jti'] = Encoding::toBase64Url(random_bytes(16));
+        if (!self::isValidGrant($claims)) {
+            throw new PublisherException('sharing scope was not authorized');
+        }
+        $token = self::sign(['typ' => self::SHARE_TYP, 'alg' => 'ES256', 'kid' => $kid], $claims, $signingKey);
+        if (strlen($token) > self::MAX_GRANT_CHARS) {
+            throw new PublisherException('sharing grant exceeds size limit');
+        }
+        return $token;
     }
 
     /**
-     * Sign $payload (any JSON-serialisable structure) as an ES256 JWT.
+     * @param array<string, mixed> $header
+     * @param array<string, mixed> $payload
      */
-    public static function createJwt(array|object $payload, string $signingKeyPem, ?string $kid = null): string
+    private static function sign(array $header, array $payload, OpenSSLAsymmetricKey $signingKey): string
     {
-        $headerB64 = self::encodeHeader($kid);
-        $payloadJson = json_encode($payload, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
-        if ($payloadJson === false) {
-            throw new PublisherException('Failed to JSON-encode JWT payload: ' . json_last_error_msg());
-        }
-        $payloadB64 = Encoding::toBase64Url($payloadJson);
-
-        $signingInput = $headerB64 . '.' . $payloadB64;
-        $signature = EcdsaP256::sign($signingInput, $signingKeyPem);
-
-        return $signingInput . '.' . Encoding::toBase64Url($signature);
+        $signingInput = Encoding::toBase64Url(Json::encode($header)) . '.' . Encoding::toBase64Url(Json::encode($payload));
+        return $signingInput . '.' . Encoding::toBase64Url(EcdsaP256::sign($signingInput, $signingKey));
     }
 
-    /**
-     * Build the canonical resourceJWT payload from the publisher's resource
-     * fields, then sign as ES256.
-     *
-     * The claim mapping mirrors `createResourceJwt` in dca-jwt.ts:
-     *   domain → iss, resourceId → sub, issuedAt → iat (Unix s),
-     *   renderId → jti, scopes → scopes, data → data.
-     */
-    public static function createResourceJwt(
-        string $domain,
-        string $resourceId,
-        \DateTimeImmutable $issuedAt,
-        string $renderId,
-        array $scopes,
-        array $data,
-        string $signingKeyPem,
-        ?string $kid = null,
-    ): string {
-        $payload = [
-            'iss' => $domain,
-            'sub' => $resourceId,
-            'iat' => $issuedAt->getTimestamp(),
-            'jti' => $renderId,
-            'scopes' => $scopes,
-            'data' => (object) $data,
-        ];
-        return self::createJwt($payload, $signingKeyPem, $kid);
+    /** @param array<string, mixed> $claims */
+    private static function isValidGrant(array $claims): bool
+    {
+        $nbf = $claims['nbf'] ?? null;
+        $aud = $claims['aud'] ?? null;
+        return self::isIdentifier($claims['publisher'] ?? null)
+            && Names::isResourceId($claims['sub'] ?? null)
+            && self::isContentNames($claims['contentNames'] ?? null)
+            && self::isTime($claims['iat'] ?? null)
+            && self::isTime($claims['exp'] ?? null)
+            && $claims['iat'] < $claims['exp']
+            && (!array_key_exists('nbf', $claims) || (self::isTime($nbf) && $nbf < $claims['exp']))
+            && preg_match('/^[A-Za-z0-9_-]{22,256}\z/', (string) $claims['jti']) === 1
+            && (!array_key_exists('iss', $claims) || self::isIdentifier($claims['iss']))
+            && (!array_key_exists('aud', $claims) || self::isIdentifier($aud) || self::isAudienceList($aud));
     }
 
-    /**
-     * Encode a single JSON string value with PHP-default escaping rules,
-     * stripping the surrounding wrapper from json_encode().
-     */
-    private static function jsonString(string $value): string
+    private static function isContentNames(mixed $value): bool
     {
-        $encoded = json_encode($value, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
-        if ($encoded === false) {
-            throw new PublisherException('Failed to JSON-encode string');
+        if (!is_array($value) || !array_is_list($value) || $value === [] || count($value) > self::MAX_CONTENT_NAMES) {
+            return false;
         }
-        return $encoded;
+        foreach ($value as $name) {
+            if (!Names::isName($name)) {
+                return false;
+            }
+        }
+        return count(array_unique($value)) === count($value);
+    }
+
+    private static function isAudienceList(mixed $value): bool
+    {
+        if (!is_array($value) || !array_is_list($value) || $value === []) {
+            return false;
+        }
+        foreach ($value as $entry) {
+            if (!self::isIdentifier($entry)) {
+                return false;
+            }
+        }
+        return count(array_unique($value)) === count($value);
+    }
+
+    /** Non-empty, at most 256 UTF-16 units, no U+0000 through U+001F. */
+    private static function isIdentifier(mixed $value): bool
+    {
+        return is_string($value)
+            && $value !== ''
+            && Names::isUtf8($value)
+            && Names::utf16Length($value) <= self::MAX_IDENTIFIER
+            && preg_match('/[\x00-\x1f]/', $value) !== 1;
+    }
+
+    private static function isTime(mixed $value): bool
+    {
+        return is_int($value) && $value >= 0 && $value <= self::MAX_SAFE_INTEGER;
     }
 }
