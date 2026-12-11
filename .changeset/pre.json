@@ -7,5 +7,8 @@
     "@sesamy/capsule": "0.13.0",
     "@sesamy/capsule-server": "0.13.1"
   },
-  "changesets": []
+  "changesets": [
+    "dca-v1-client",
+    "dca-v1-publisher"
+  ]
 }

@@ -1,6 +1,6 @@
 {
   "name": "@sesamy/capsule-server",
-  "version": "0.13.1",
+  "version": "1.0.0-next.0",
   "description": "Publisher and issuer library for Capsule, Sesamy's Delegated Content Access (DCA) implementation: encrypt articles and handle unlock requests",
   "main": "dist/index.js",
   "module": "dist/index.mjs",
