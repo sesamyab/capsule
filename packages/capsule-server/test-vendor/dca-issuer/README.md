@@ -8,7 +8,16 @@ lives outside `src/`, so it is never built into `dist/` or published.
 - Commit: `c6428a938da034b7c6d227253a2e6dfcb44f8a57` ("DCA v1.0.0-alpha.4", 2026-10-23)
 - Files: exactly the set in upstream `js/copy-manifest--issuer.json`, at the
   same relative paths. A full copy: the shared files duplicate those in
-  `src/vendor/dca/` so this folder stands alone.
+  `src/vendor/dca/` so this folder stands alone. Also, at the same relative
+  paths, the issuer half of the client-bound ECDH-P256 transport, which
+  `@sesamy/capsule`'s tests hand to `adapter-issuer/KeyDelivery.js` as its
+  `profile` (`METHOD`, `seal`):
+  - `extensions/client-bound-transport/core-issuer/ecdhP256.js`
+  - `extensions/client-bound-transport/core-shared--client-issuer/ecdhP256.js`
+  - `extensions/client-bound-transport/core-shared--client-issuer/keyKind.js`
+
+  The last two are its import closure; every other import resolves into the
+  manifest files.
 - License: Apache-2.0 (`LICENSE`)
 
 Do not edit these files. To update, copy the manifest's paths from a newer

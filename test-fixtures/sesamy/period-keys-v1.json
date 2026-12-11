@@ -99,6 +99,78 @@
       "accessGroup": "basic",
       "t": "251024T0015",
       "periodKey": "d96b2e8edf3efb39ba13fc638f14cd73"
+    },
+    {
+      "periodMinutes": 5,
+      "accessGroup": "premium",
+      "t": "251023T2350",
+      "periodKey": "ae95b0ffa0c993095d44569dcfdc9b79"
+    },
+    {
+      "periodMinutes": 5,
+      "accessGroup": "premium",
+      "t": "251023T2355",
+      "periodKey": "d0fb403be39fa6518662ee8993d4e6d5"
+    },
+    {
+      "periodMinutes": 5,
+      "accessGroup": "premium",
+      "t": "251024T0000",
+      "periodKey": "60c34ffe7ac3cf8254d50e3a51dce310"
+    },
+    {
+      "periodMinutes": 5,
+      "accessGroup": "premium",
+      "t": "251024T0005",
+      "periodKey": "214e1bca42b6fb1ba7b7ebcf7763b774"
+    },
+    {
+      "periodMinutes": 5,
+      "accessGroup": "basic",
+      "t": "251023T2350",
+      "periodKey": "280617cb2fc8d845f025ee3fc1897ad3"
+    },
+    {
+      "periodMinutes": 5,
+      "accessGroup": "basic",
+      "t": "251023T2355",
+      "periodKey": "4ff942c8cbdf95b7b232677393ea8a5e"
+    },
+    {
+      "periodMinutes": 5,
+      "accessGroup": "basic",
+      "t": "251024T0000",
+      "periodKey": "781451f0b0b135472a9b167207bdb933"
+    },
+    {
+      "periodMinutes": 5,
+      "accessGroup": "basic",
+      "t": "251024T0005",
+      "periodKey": "116c3f67282ebeca518d3c1bd2ad1e1e"
+    },
+    {
+      "periodMinutes": 1440,
+      "accessGroup": "premium",
+      "t": "251023T0000",
+      "periodKey": "70b0fa9bbae292c361d38fedfee84259"
+    },
+    {
+      "periodMinutes": 1440,
+      "accessGroup": "premium",
+      "t": "251024T0000",
+      "periodKey": "2f78e5b9eaacb625a1b262af2ffdd0e6"
+    },
+    {
+      "periodMinutes": 1440,
+      "accessGroup": "basic",
+      "t": "251023T0000",
+      "periodKey": "41320c2654f787586e5e95804bc7a779"
+    },
+    {
+      "periodMinutes": 1440,
+      "accessGroup": "basic",
+      "t": "251024T0000",
+      "periodKey": "9ca8c6fd949d1fb9b4cc640828a9fa22"
     }
   ]
 }

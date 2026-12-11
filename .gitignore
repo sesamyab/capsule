@@ -4,6 +4,7 @@ node_modules/
 vendor/
 # Vendored upstream source (DCA reference), not a package-manager vendor dir
 !packages/capsule-server/src/vendor/
+!packages/capsule-client/src/vendor/
 composer.lock
 
 # PHP

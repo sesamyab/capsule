@@ -9,7 +9,6 @@
     <testsuites>
         <testsuite name="default">
             <directory>tests</directory>
-            <exclude>tests/fixtures</exclude>
         </testsuite>
     </testsuites>
     <source>

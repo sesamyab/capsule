@@ -15,6 +15,10 @@
 /pnpm-lock.yaml                             export-ignore
 /vercel.json                                export-ignore
 /scripts                                    export-ignore
+/README.md                                   export-ignore
+
+# Shared test fixtures (they hold test private keys).
+/test-fixtures                              export-ignore
 
 # Repo tooling
 /.changeset                                 export-ignore
@@ -24,8 +28,9 @@
 /.gitignore                                 export-ignore
 /.npmrc                                     export-ignore
 /.nvmrc                                     export-ignore
+/.prettierignore                            export-ignore
 
 # PHP package internals not needed at install time.
 /packages/capsule-publisher-php/tests       export-ignore
-/packages/capsule-publisher-php/scripts     export-ignore
+/packages/capsule-publisher-php/interop     export-ignore
 /packages/capsule-publisher-php/phpunit.xml.dist export-ignore

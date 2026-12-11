@@ -6,21 +6,26 @@ namespace Sesamy\Capsule\Publisher\Tests;
 
 use PHPUnit\Framework\TestCase;
 use Sesamy\Capsule\Publisher\Crypto\Aes;
-use Sesamy\Capsule\Publisher\Exceptions\PublisherException;
+use Sesamy\Capsule\Publisher\Tests\Helpers\Spec;
 
 final class AesGcmTest extends TestCase
 {
     public function testRoundTripWithoutAad(): void
     {
-        $key = random_bytes(32);
+        $key = random_bytes(16);
         $iv = random_bytes(12);
         $plaintext = 'Hello, world!';
 
         $ciphertext = Aes::gcmEncrypt($plaintext, $key, $iv);
         self::assertSame(strlen($plaintext) + 16, strlen($ciphertext), 'tag should be appended');
 
-        $decrypted = Aes::gcmDecrypt($ciphertext, $key, $iv);
+        $decrypted = Spec::aesGcmDecrypt($key, $iv, $ciphertext);
         self::assertSame($plaintext, $decrypted);
+        self::assertSame(
+            openssl_encrypt($plaintext, 'aes-128-gcm', $key, OPENSSL_RAW_DATA, $iv, $tag) . $tag,
+            $ciphertext,
+            'a 16-byte key is AES-128-GCM',
+        );
     }
 
     public function testRoundTripWithAad(): void
@@ -30,8 +35,8 @@ final class AesGcmTest extends TestCase
         $aad = 'domain.com|res-1|bodytext|premium';
         $plaintext = '<p>Premium body…</p>';
 
-        $ciphertext = Aes::gcmEncrypt($plaintext, $key, $iv, $aad);
-        $decrypted = Aes::gcmDecrypt($ciphertext, $key, $iv, $aad);
+        $ciphertext = Aes::gcmEncrypt($plaintext, $key, $iv, $aad, 32);
+        $decrypted = Spec::aesGcmDecrypt($key, $iv, $ciphertext, $aad);
         self::assertSame($plaintext, $decrypted);
     }
 
@@ -39,21 +44,21 @@ final class AesGcmTest extends TestCase
     {
         $key = random_bytes(32);
         $iv = random_bytes(12);
-        $ciphertext = Aes::gcmEncrypt('hi', $key, $iv, 'expected-aad');
+        $ciphertext = Aes::gcmEncrypt('hi', $key, $iv, 'expected-aad', 32);
 
-        $this->expectException(PublisherException::class);
-        Aes::gcmDecrypt($ciphertext, $key, $iv, 'tampered-aad');
+        $this->expectException(\RuntimeException::class);
+        Spec::aesGcmDecrypt($key, $iv, $ciphertext, 'tampered-aad');
     }
 
     public function testRejectsInvalidKeyLength(): void
     {
         $this->expectException(\InvalidArgumentException::class);
-        Aes::gcmEncrypt('hi', str_repeat("\x00", 16), str_repeat("\x00", 12));
+        Aes::gcmEncrypt('hi', str_repeat("\x00", 16), str_repeat("\x00", 12), '', 32);
     }
 
     public function testRejectsInvalidIvLength(): void
     {
         $this->expectException(\InvalidArgumentException::class);
-        Aes::gcmEncrypt('hi', str_repeat("\x00", 32), str_repeat("\x00", 11));
+        Aes::gcmEncrypt('hi', str_repeat("\x00", 16), str_repeat("\x00", 11));
     }
 }
