@@ -21,11 +21,14 @@ importers:
   apps/demo:
     dependencies:
       '@sesamy/capsule':
-        specifier: 0.13.0
-        version: 0.13.0
+        specifier: workspace:*
+        version: link:../../packages/capsule-client
       '@sesamy/capsule-server':
-        specifier: 0.13.1
-        version: 0.13.1
+        specifier: workspace:*
+        version: link:../../packages/capsule-server
+      '@sesamy/demo-issuer':
+        specifier: workspace:*
+        version: link:../demo-issuer
       next:
         specifier: ^14.2.0
         version: 14.2.35(react-dom@18.3.1(react@18.3.1))(react@18.3.1)
@@ -70,14 +73,19 @@ importers:
         specifier: ^8.0.0
         version: 8.3.4(astro@4.16.19(@types/node@20.19.30)(rollup@4.55.1)(typescript@5.9.3))
       '@sesamy/capsule':
-        specifier: 0.13.0
-        version: 0.13.0
+        specifier: workspace:*
+        version: link:../../packages/capsule-client
       '@sesamy/capsule-server':
-        specifier: 0.13.1
-        version: 0.13.1
+        specifier: workspace:*
+        version: link:../../packages/capsule-server
+      '@sesamy/demo-issuer':
+        specifier: workspace:*
+        version: link:../demo-issuer
       astro:
         specifier: ^4.16.0
         version: 4.16.19(@types/node@20.19.30)(rollup@4.55.1)(typescript@5.9.3)
+
+  apps/demo-issuer: {}
 
   packages/capsule-client:
     dependencies:
@@ -1099,15 +1107,6 @@ packages:
 
   '@rushstack/eslint-patch@1.15.0':
     resolution: {integrity: sha512-ojSshQPKwVvSMR8yT2L/QtUkV5SXi/IfDiJ4/8d6UbTPjiHVmxZzUAzGD8Tzks1b9+qQkZa0isUOvYObedITaw==}
-
-  '@sesamy/capsule-server@0.13.1':
-    resolution: {integrity: sha512-bZMCRXKUbrBKPcLSM+6HL1iAPsXTdXZG9hb8cfThqPQFjJbH3FWhWDyJK+PfkzY3/UEDQIbniGUgyoyC8ldJUQ==}
-    engines: {node: '>=18.0.0'}
-    hasBin: true
-
-  '@sesamy/capsule@0.13.0':
-    resolution: {integrity: sha512-Sx1DtryR5RUMBgE90aoDrbGkvnE5aAKjMkrEJq4zbjFilBVbhk+ICnrIx7zw1/6F2isoEkaTVHWVQEZPoUp0og==}
-    engines: {node: '>=18.0.0'}
 
   '@shikijs/core@1.29.2':
     resolution: {integrity: sha512-vju0lY9r27jJfOY4Z7+Rt/nIOjzJpZ3y+nYpqtUZInVoXQ/TJZcfGnNOGnKjFdVZb8qexiCuSlZRKcGfhhTTZQ==}
@@ -5012,12 +5011,6 @@ snapshots:
   '@rtsao/scc@1.1.0': {}
 
   '@rushstack/eslint-patch@1.15.0': {}
-
-  '@sesamy/capsule-server@0.13.1': {}
-
-  '@sesamy/capsule@0.13.0':
-    dependencies:
-      idb: 8.0.3
 
   '@shikijs/core@1.29.2':
     dependencies:
