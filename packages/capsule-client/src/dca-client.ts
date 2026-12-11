@@ -30,6 +30,10 @@
  */
 
 import { dispatchDcaLifecycle, nextAdEmission } from "./ad-lifecycle";
+import { DCA_V1_DATA_SELECTOR, DcaV1Reader } from "./dca-v1";
+
+/** Either page form's data carrier: DCA v1 `dca-data` or 0.10 `dca-manifest`. */
+const ANY_DCA_CARRIER = `script.dca-manifest, ${DCA_V1_DATA_SELECTOR}`;
 
 // ============================================================================
 // Types (self-contained for browser bundle size)
@@ -96,9 +100,26 @@ export interface DcaClientOptions {
     fetch?: typeof globalThis.fetch;
     /**
      * Custom unlock function — replaces the default fetch-based unlock.
-     * Receives the issuer's unlockUrl and the request body.
+     * Receives the issuer's unlockUrl and the request body. It must throw on
+     * a refused unlock; `processPage` rejects with that same error.
+     *
+     * On a DCA v1 page the body is the v1 unlock request (plus
+     * `additionalBody`) and the resolved value is passed on as the issuer's
+     * v1 JSON response.
      */
     unlockFn?: (unlockUrl: string, body: unknown) => Promise<DcaUnlockResponse>;
+    /**
+     * DCA v1: the unlock endpoint of each issuer, by issuer name. A v1 page
+     * carries no unlock URL, so this trusted configuration is the only
+     * source. Share grants are presented to the same endpoint.
+     */
+    unlockUrls?: Record<string, string>;
+    /**
+     * DCA v1: the fetch used only to present a share grant
+     * (`Authorization: Bearer <token>`). Never `fetch` or `unlockFn`, whose
+     * credentials would replace the grant. Defaults to globalThis.fetch.
+     */
+    shareFetch?: typeof globalThis.fetch;
     /**
      * WrapKey cache implementation.
      *
@@ -107,6 +128,12 @@ export interface DcaClientOptions {
      * - A custom {@link DcaWrapKeyCache}: delegates to the provided cache
      *   (e.g. sessionStorage, in-memory).
      * - `false`: disables caching entirely.
+     *
+     * On a DCA v1 page this governs period-key retention instead: omitted
+     * keeps period keys in localStorage across page loads; `false` keeps
+     * none between {@link DcaClient.processPage} calls, so every call asks
+     * the issuer; a custom cache cannot hold v1 keys, so v1 keeps them in
+     * memory for the life of this client.
      */
     wrapKeyCache?: DcaWrapKeyCache | false;
     /**
@@ -118,11 +145,15 @@ export interface DcaClientOptions {
      * public key, so no readable key material is sent over the network.
      *
      * Defaults to false (direct transport).
+     *
+     * On a DCA v1 page this selects the client-bound ECDH P-256 transport:
+     * one non-extractable key pair per client, held in memory, and period
+     * keys kept in memory for the life of the client (not localStorage).
      */
     clientBound?: boolean;
     /**
      * RSA key size for client-bound transport (2048 or 4096).
-     * Defaults to 2048.
+     * Defaults to 2048. 0.10 pages only; DCA v1 uses ECDH P-256.
      */
     rsaKeySize?: 2048 | 4096;
     /**
@@ -284,6 +315,7 @@ export class DcaClient {
     private keyPairPromise: Promise<CryptoKeyPair> | null = null;
     private accessCheck?: (publisherContentId: string) => Promise<DcaAccessResult | null>;
     private paywallFn?: (publisherContentId: string | null, root: Document | Element) => void;
+    private v1: DcaV1Reader;
 
     constructor(options: DcaClientOptions = {}) {
         this.fetchFn = options.fetch ?? globalThis.fetch.bind(globalThis);
@@ -296,6 +328,15 @@ export class DcaClient {
         this.keyDbName = options.keyDbName ?? DEFAULT_KEY_DB_NAME;
         this.accessCheck = options.accessCheck;
         this.paywallFn = options.paywallFn;
+        this.v1 = new DcaV1Reader({
+            post: (url, body) => this.postUnlock(url, body),
+            shareFetch: options.shareFetch ?? globalThis.fetch.bind(globalThis),
+            unlockUrls: { ...options.unlockUrls },
+            retention: options.wrapKeyCache === false
+                ? "none"
+                : options.wrapKeyCache || this.clientBound ? "instance" : "persistent",
+            clientBound: this.clientBound,
+        });
     }
 
     // --------------------------------------------------------------------------
@@ -334,14 +375,15 @@ export class DcaClient {
     }
 
     /**
-     * Check whether the given root (or current page) contains a DCA manifest.
+     * Check whether the given root (or current page) contains DCA content.
      *
      * @param root - DOM root to search (default: document)
-     * @returns `true` if a `<script class="dca-manifest">` element exists
+     * @returns `true` if a `<script class="dca-data">` (DCA v1) or
+     *   `<script class="dca-manifest">` (0.10) element exists
      */
     static hasDcaContent(root?: Document | Element): boolean {
         const container = root ?? document;
-        return container.querySelector("script.dca-manifest") !== null;
+        return container.querySelector(ANY_DCA_CARRIER) !== null;
     }
 
     // --------------------------------------------------------------------------
@@ -376,11 +418,16 @@ export class DcaClient {
             body.clientPublicKey = await this.getPublicKey();
         }
 
+        return this.postUnlock(issuerEntry.unlockUrl, body);
+    }
+
+    /** POST one unlock request through `unlockFn`, else `fetch`; throws on a non-2xx answer. */
+    private async postUnlock(unlockUrl: string, body: unknown): Promise<DcaUnlockResponse> {
         if (this.unlockFn) {
-            return this.unlockFn(issuerEntry.unlockUrl, body);
+            return this.unlockFn(unlockUrl, body);
         }
 
-        const response = await this.fetchFn(issuerEntry.unlockUrl, {
+        const response = await this.fetchFn(unlockUrl, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify(body),
@@ -573,6 +620,12 @@ export class DcaClient {
      * Auto-detects the issuer (first key in `manifest.issuers`) and share token
      * (from URL query parameters) unless explicitly overridden via `options`.
      *
+     * The page form is detected per root: a `<script class="dca-data">` in
+     * `root` is read as DCA v1, otherwise the 0.10 `dca-manifest`. Under v1
+     * one root holds one article; pass the article element as `root` on a
+     * page with several. A v1 share token is presented as a recipient grant
+     * after the ordinary unlock, for the items still locked.
+     *
      * @param options - Optional overrides for issuer, share token, root, etc.
      * @returns Decrypted content map (`contentName` → decrypted HTML string)
      */
@@ -611,6 +664,25 @@ export class DcaClient {
                 });
                 return {};
             }
+        }
+
+        if (root.querySelector(DCA_V1_DATA_SELECTOR)) {
+            return this.v1.process(
+                root,
+                {
+                    issuerName: options.issuerName,
+                    shareToken: options.shareToken !== undefined
+                        ? options.shareToken
+                        : DcaClient.getShareTokenFromUrl(options.shareTokenParam),
+                    additionalBody: options.additionalBody,
+                },
+                (stage, err) => dispatchDcaLifecycle(lifecycleTarget(), {
+                    type: "error",
+                    contentId: DcaClient.getPublisherContentId(root),
+                    stage,
+                    message: errorMessage(err),
+                }),
+            );
         }
 
         let page: DcaParsedPage;
@@ -774,7 +846,7 @@ export class DcaClient {
             if (match) return match.getAttribute("publisher-content-id");
         }
 
-        const scriptEl = container.querySelector("script.dca-manifest");
+        const scriptEl = container.querySelector(ANY_DCA_CARRIER);
         if (scriptEl) {
             const match = scriptEl.closest("[publisher-content-id]");
             if (match) return match.getAttribute("publisher-content-id");
@@ -796,7 +868,7 @@ export class DcaClient {
             if (match) return match;
         }
 
-        const scriptEl = container.querySelector("script.dca-manifest");
+        const scriptEl = container.querySelector(ANY_DCA_CARRIER);
         if (scriptEl) {
             const match = scriptEl.closest("[publisher-content-id]");
             if (match) return match;
@@ -808,7 +880,8 @@ export class DcaClient {
     /**
      * Start observing the DOM for dynamically added DCA content.
      *
-     * When new elements containing `<script class="dca-manifest">` are inserted,
+     * When new elements containing a `<script class="dca-data">` (DCA v1) or
+     * `<script class="dca-manifest">` (0.10) are inserted,
      * the observer automatically runs the access check and, if entitled,
      * calls {@link processPage} + {@link renderToPage}. If not entitled,
      * it calls the configured {@link DcaClientOptions.paywallFn | paywallFn}.
@@ -830,14 +903,14 @@ export class DcaClient {
 
                     const targets: Element[] = [];
 
-                    if (node.matches("script.dca-manifest")) {
+                    if (node.matches(ANY_DCA_CARRIER)) {
                         const scriptContainer = node.parentElement ?? node;
                         if (!targets.includes(scriptContainer)) {
                             targets.push(scriptContainer);
                         }
                     }
 
-                    const scripts = node.querySelectorAll("script.dca-manifest");
+                    const scripts = node.querySelectorAll(ANY_DCA_CARRIER);
                     for (const script of Array.from(scripts)) {
                         const scriptContainer = script.parentElement ?? node;
                         if (!targets.includes(scriptContainer)) {
