@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { getPublisher } from "@/lib/capsule";
+import { getPublisher, originOf } from "@/lib/capsule";
 
 // ---------------------------------------------------------------------------
 // Auth – callers must present `Authorization: Bearer <SHARE_API_SECRET>`
@@ -50,23 +50,19 @@ function verifyBearer(request: NextRequest): NextResponse | null {
 /**
  * POST /api/share
  *
- * Generate a share link token for a DCA-protected resource.
+ * Mint a share grant for a DCA-protected resource.
  *
  * **Requires** `Authorization: Bearer <SHARE_API_SECRET>`.
  *
- * The publisher creates a signed JWT (ES256) that grants pre-authenticated
- * access to the specified content items. This token can be included in a
- * URL query parameter (e.g., ?share=<token>) and the client will send it
- * with the unlock request.
- *
- * DCA-compatible: the rotationSecret never leaves the publisher.
- * The share token is purely an authorization grant — key material flows
- * through the normal DCA wrap/unwrap channel.
+ * The grant is a `dca-share+jwt` signed by the publisher that opens the named
+ * content items of one article until it expires. It travels in the share URL
+ * (`?share=<token>`), and the client presents it to the issuer's unlock
+ * endpoint as `Authorization: Bearer <token>`.
  *
  * Request body:
  *   - resourceId: string — which resource to share
- *   - contentNames: string[] — which content items to grant (e.g., ["TierA"])
- *   - expiresIn: number — token lifetime in seconds (default: 7 days)
+ *   - contentNames: string[] — which content items to open (e.g., ["bodytext"])
+ *   - expiresIn: number — grant lifetime in seconds (default: 7 days)
  */
 export async function POST(request: NextRequest) {
   // --- Authorization gate ---------------------------------------------------
@@ -84,31 +80,19 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    // --- Validate contentNames / scopes ------------------------------------
-    // Prefer scopes if provided; fall back to contentNames for backwards compat
-    const rawScopes: unknown = body.scopes;
-    const rawContentNames: unknown = body.contentNames;
-
-    const isValidStringArray = (arr: unknown): arr is string[] =>
-      Array.isArray(arr) &&
-      arr.length > 0 &&
-      arr.length <= 20 &&
-      arr.every(
-        (n: unknown) => typeof n === "string" && n.length > 0 && n.length <= 128,
-      );
-
-    const scopes: string[] | undefined = rawScopes && isValidStringArray(rawScopes)
-      ? rawScopes
-      : undefined;
-    const contentNames: string[] | undefined = rawContentNames && isValidStringArray(rawContentNames)
-      ? rawContentNames
-      : undefined;
-
-    if (!scopes && !contentNames) {
+    // --- Validate contentNames ----------------------------------------------
+    const contentNames: unknown = body.contentNames;
+    if (
+      !Array.isArray(contentNames) ||
+      contentNames.length === 0 ||
+      contentNames.length > 20 ||
+      !contentNames.every(
+        (n: unknown): n is string => typeof n === "string" && n.length > 0 && n.length <= 128,
+      )
+    ) {
       return NextResponse.json(
         {
-          error:
-            "scopes or contentNames must be an array of 1–20 non-empty strings (max 128 chars each)",
+          error: "contentNames must be an array of 1–20 non-empty strings (max 128 chars each)",
         },
         { status: 400 },
       );
@@ -133,25 +117,23 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const publisher = await getPublisher();
+    const publisher = await getPublisher(originOf(request.headers));
 
-    const token = await publisher.createShareLinkToken({
+    const token = await publisher.createShareGrant({
       resourceId,
-      ...(scopes ? { scopes } : { contentNames: contentNames! }),
-      expiresIn,
-      data: body.data,
+      contentNames,
+      expiresInSeconds: expiresIn,
     });
 
     // Build the share URL
-    const origin = request.nextUrl.origin;
-    const shareUrl = `${origin}/article/${encodeURIComponent(resourceId)}?share=${encodeURIComponent(token)}`;
+    const shareUrl = `${request.nextUrl.origin}/article/${encodeURIComponent(resourceId)}?share=${encodeURIComponent(token)}`;
 
     return NextResponse.json({
       token,
       shareUrl,
       expiresIn,
       resourceId,
-      ...(scopes ? { scopes } : { contentNames }),
+      contentNames,
     });
   } catch (error) {
     console.error("Share link creation error:", error);
