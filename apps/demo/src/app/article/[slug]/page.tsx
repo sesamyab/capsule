@@ -1,5 +1,7 @@
+import { headers } from "next/headers";
 import { notFound } from "next/navigation";
 import { getArticle, getAllArticleIds } from "@/lib/articles";
+import { originOf } from "@/lib/capsule";
 import { renderDcaArticle } from "@/lib/server-encryption";
 import { EncryptedSection } from "@/components/EncryptedSection";
 import { AdDemoScripts } from "@/components/AdDemoScripts";
@@ -21,7 +23,7 @@ export default async function ArticlePage({ params }: ArticlePageProps) {
   }
 
   // Render DCA-encrypted content server-side
-  const dcaResult = await renderDcaArticle(slug);
+  const dcaMarkup = await renderDcaArticle(slug, originOf(headers()));
 
   // Build the cleartext ad manifest (entitlement-independent, cache-stable).
   const adManifest = article.ads
@@ -51,11 +53,11 @@ export default async function ArticlePage({ params }: ArticlePageProps) {
         ============================================================
       */}
 
-      {/* DCA manifest script embedded as standard DCA HTML */}
-      {dcaResult && (
+      {/* The dca-data and dca-sealed-content script elements */}
+      {dcaMarkup && (
         <div
           dangerouslySetInnerHTML={{
-            __html: dcaResult.result.html.manifestScript,
+            __html: dcaMarkup,
           }}
         />
       )}
@@ -115,7 +117,8 @@ export default async function ArticlePage({ params }: ArticlePageProps) {
             <EncryptedSection
               resourceId={article.id}
               contentName="bodytext"
-              hasEncryptedContent={!!dcaResult}
+              hasEncryptedContent={!!dcaMarkup}
+              tier={article.tier}
             />
           </section>
         </article>

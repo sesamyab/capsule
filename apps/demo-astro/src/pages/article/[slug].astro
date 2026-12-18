@@ -6,7 +6,8 @@
  * client-side decryption.
  *
  * View Page Source to see:
- * - script.dca-manifest with signed JWT, wrapped keys, and AES-256-GCM ciphertext
+ * - script.dca-data with the signed resource and sealed keys
+ * - script.dca-sealed-content with the AES-256-GCM ciphertext
  */
 
 import Layout from "../../layouts/Layout.astro";
@@ -22,7 +23,7 @@ if (!article) {
 }
 
 // Pre-encrypt the content server-side using DCA publisher
-const dcaResult = await renderDcaArticle(article.id);
+const dcaMarkup = await renderDcaArticle(article.id);
 const contentName = "bodytext";
 ---
 
@@ -34,18 +35,16 @@ const contentName = "bodytext";
   This page demonstrates the DCA (Delegated Content Access) standard.
   
   Uses @sesamy/capsule DcaClient:
-  - Parses the dca-manifest script from the DOM
-  - Calls issuer /api/unlock endpoint to get wrapKeys
+  - Reads the dca-data script from the DOM
+  - Calls issuer /api/unlock endpoint to get the content key
   - Decrypts content locally with AES-256-GCM + AAD
   
   View source to see the clean DCA HTML structure!
   ============================================================
   -->
 
-  <!-- DCA manifest embedded by publisher -->
-  {dcaResult && (
-    <Fragment set:html={dcaResult.result.html.manifestScript} />
-  )}
+  <!-- dca-data and dca-sealed-content, rendered by the publisher -->
+  {dcaMarkup && <Fragment set:html={dcaMarkup} />}
 
   <main class="article-page">
     <article>
@@ -111,23 +110,28 @@ const contentName = "bodytext";
 
     const issuerName = (window as any).__DCA_ISSUER_NAME__ || 'sesamy-astro-demo';
     const dcaContentName = (window as any).__DCA_CONTENT_NAME__ || 'bodytext';
-    const client = new DcaClient();
+    const client = new DcaClient({
+      // The client only takes https unlock URLs. unlockFn sends to the same
+      // path on this host, so http://localhost works too.
+      unlockUrls: { [issuerName]: `https://${location.host}/api/unlock` },
+      unlockFn: async (_url, body) => {
+        const response = await fetch('/api/unlock?access=article', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(body),
+        });
+        const answer = await response.json();
+        if (!response.ok) throw new Error(`Issuer refused: ${answer.error ?? response.status}`);
+        return answer;
+      },
+    });
 
-    log('DCA client initialized', 'info');
-
-    // Parse the DCA manifest from the page
-    let page: ReturnType<typeof client.parsePage> | null = null;
-    try {
-      page = client.parsePage();
-      const contentNames = Object.keys(page.manifest.content);
-      log(`Found DCA manifest: ${contentNames.length} content item(s)`, 'info');
-    } catch (e) {
-      log('No DCA manifest found on page', 'error');
-    }
+    const hasContent = DcaClient.hasDcaContent();
+    log(hasContent ? 'DCA v1 page found' : 'No DCA content found on page', hasContent ? 'info' : 'error');
 
     const unlockBtn = document.getElementById('unlock-btn');
     unlockBtn?.addEventListener('click', async () => {
-      if (!page) return;
+      if (!hasContent) return;
 
       const btn = unlockBtn as HTMLButtonElement;
       btn.disabled = true;
@@ -135,10 +139,7 @@ const contentName = "bodytext";
 
       try {
         log(`Requesting keys from issuer "${issuerName}"...`, 'info');
-        const keys = await client.unlock(page, issuerName);
-        log('Keys received, decrypting...', 'success');
-
-        const html = await client.decrypt(page, dcaContentName, keys);
+        const { [dcaContentName]: html } = await client.processPage({ issuerName });
         log(`Content decrypted (${html.length} chars)`, 'success');
 
         // Replace locked state with decrypted content

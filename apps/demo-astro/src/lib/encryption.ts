@@ -1,232 +1,154 @@
 /**
- * Server-side DCA encryption for the Astro demo.
+ * DCA v1 publisher and issuer singletons and rendering for the Astro demo.
  *
- * Uses createDcaPublisher + createDcaIssuer for all key operations.
- * Zero network calls — all key derivation is local.
+ * The demo plays both roles. On a real site the publisher runs in the CMS and
+ * the issuer is a separate service (such as Sesamy) with its own private key.
+ *
+ * All secrets and key pairs are resolved lazily so that
+ * `astro build` works when env vars are absent.
  */
 
 import {
   createDcaPublisher,
-  createDcaIssuer,
-  generateEcdsaP256KeyPair,
-  generateEcdhP256KeyPair,
   exportP256KeyPairPem,
+  generateEcdhP256KeyPair,
+  generateEcdsaP256KeyPair,
+  type DcaPublisher,
 } from "@sesamy/capsule-server";
-import type { DcaRenderResult } from "@sesamy/capsule-server";
+import { createDemoIssuer, type DemoIssuer } from "@sesamy/demo-issuer";
+import { articles } from "./articles";
 
-export type { DcaRenderResult };
-
-type DcaPublisher = ReturnType<typeof createDcaPublisher>;
-type DcaIssuerServer = ReturnType<typeof createDcaIssuer>;
-
-// ── Constants ───────────────────────────────────────────────────────────
-const DEMO_DOMAIN = "capsule-astro-demo.sesamy.com";
-const DEMO_ISSUER_NAME = "sesamy-astro-demo";
+/** Signed into every page. Publishers sign an https origin, also when developing on http://localhost. */
+export const DEMO_ORIGIN = "https://capsule-astro-demo.sesamy.com";
+export const DEMO_ISSUER_NAME = "sesamy-astro-demo";
 const DEMO_KEY_ID = "astro-demo-2026";
-const ROTATION_INTERVAL_HOURS = 1;
-
-const DEV_FALLBACK_SECRET = Buffer.from(
-  "demo-secret-do-not-use-in-production!!",
-  "utf-8",
-).toString("base64");
-
-// ── Lazy singletons ────────────────────────────────────────────────────
-let _publisher: DcaPublisher | null = null;
-let _issuer: DcaIssuerServer | null = null;
-let _issuerPublicKeyPem: string | null = null;
-
-// ---------------------------------------------------------------------------
-// Secret helpers
-// ---------------------------------------------------------------------------
-
-let _rotationSecret: string | undefined;
-
-function getRotationSecret(): string {
-  if (_rotationSecret) return _rotationSecret;
-  const secret = process.env.ROTATION_SECRET ?? process.env.PERIOD_SECRET;
-  if (secret) {
-    _rotationSecret = secret;
-    return secret;
-  }
-  if (import.meta.env.DEV) {
-    console.warn(
-      "[capsule] ROTATION_SECRET not set — using insecure demo fallback (dev only)",
-    );
-    _rotationSecret = DEV_FALLBACK_SECRET;
-    return _rotationSecret;
-  }
-  throw new Error(
-    "ROTATION_SECRET environment variable is required in production",
-  );
-}
-
-// ---------------------------------------------------------------------------
-// DCA Key management — uses library helpers instead of raw node:crypto
-// ---------------------------------------------------------------------------
+const DEMO_SIGNING_KID = "astro-demo-signing-2026";
 
 interface DcaKeys {
+  /** ES256 key pair: the publisher signs pages and share grants. */
   signingPrivateKeyPem: string;
   signingPublicKeyPem: string;
+  /** ECDH P-256 key pair: the publisher seals keys to it, the issuer opens them. */
   issuerPrivateKeyPem: string;
   issuerPublicKeyPem: string;
+  /** 32 random bytes, base64. Publisher only: period keys are derived from it. */
+  periodKeySecret: string;
 }
 
-let _keysPromise: Promise<DcaKeys> | null = null;
-
-async function getDcaKeys(): Promise<DcaKeys> {
-  if (!_keysPromise) {
-    _keysPromise = (async () => {
-      if (
-        process.env.PUBLISHER_ES256_PRIVATE_KEY &&
-        process.env.PUBLISHER_ES256_PUBLIC_KEY &&
-        process.env.ISSUER_ECDH_PRIVATE_KEY &&
-        process.env.ISSUER_ECDH_PUBLIC_KEY
-      ) {
-        return {
-          signingPrivateKeyPem: process.env.PUBLISHER_ES256_PRIVATE_KEY,
-          signingPublicKeyPem: process.env.PUBLISHER_ES256_PUBLIC_KEY,
-          issuerPrivateKeyPem: process.env.ISSUER_ECDH_PRIVATE_KEY,
-          issuerPublicKeyPem: process.env.ISSUER_ECDH_PUBLIC_KEY,
-        };
-      }
-
-      if (!import.meta.env.DEV) {
-        throw new Error(
-          "DCA key pair environment variables are required in production: " +
-          "PUBLISHER_ES256_PRIVATE_KEY, PUBLISHER_ES256_PUBLIC_KEY, " +
-          "ISSUER_ECDH_PRIVATE_KEY, ISSUER_ECDH_PUBLIC_KEY",
-        );
-      }
-
-      console.warn(
-        "[capsule] DCA keys not set — generating ephemeral keys (dev only)",
-      );
-
-      const [signingPair, issuerPair] = await Promise.all([
-        generateEcdsaP256KeyPair().then((kp) =>
-          exportP256KeyPairPem(kp.privateKey, kp.publicKey),
-        ),
-        generateEcdhP256KeyPair().then((kp) =>
-          exportP256KeyPairPem(kp.privateKey, kp.publicKey),
-        ),
-      ]);
-
-      return {
-        signingPrivateKeyPem: signingPair.privateKeyPem,
-        signingPublicKeyPem: signingPair.publicKeyPem,
-        issuerPrivateKeyPem: issuerPair.privateKeyPem,
-        issuerPublicKeyPem: issuerPair.publicKeyPem,
-      };
-    })();
+async function loadKeys(): Promise<DcaKeys> {
+  const {
+    PUBLISHER_ES256_PRIVATE_KEY,
+    PUBLISHER_ES256_PUBLIC_KEY,
+    ISSUER_ECDH_PRIVATE_KEY,
+    ISSUER_ECDH_PUBLIC_KEY,
+    PERIOD_SECRET,
+  } = process.env;
+  if (
+    PUBLISHER_ES256_PRIVATE_KEY &&
+    PUBLISHER_ES256_PUBLIC_KEY &&
+    ISSUER_ECDH_PRIVATE_KEY &&
+    ISSUER_ECDH_PUBLIC_KEY &&
+    PERIOD_SECRET
+  ) {
+    return {
+      signingPrivateKeyPem: PUBLISHER_ES256_PRIVATE_KEY,
+      signingPublicKeyPem: PUBLISHER_ES256_PUBLIC_KEY,
+      issuerPrivateKeyPem: ISSUER_ECDH_PRIVATE_KEY,
+      issuerPublicKeyPem: ISSUER_ECDH_PUBLIC_KEY,
+      periodKeySecret: PERIOD_SECRET,
+    };
   }
-  return _keysPromise;
+
+  if (!import.meta.env.DEV) {
+    throw new Error(
+      "DCA keys are required in production: PUBLISHER_ES256_PRIVATE_KEY, " +
+        "PUBLISHER_ES256_PUBLIC_KEY, ISSUER_ECDH_PRIVATE_KEY, ISSUER_ECDH_PUBLIC_KEY " +
+        "and PERIOD_SECRET. Generate them with `pnpm generate-keys`.",
+    );
+  }
+
+  console.warn("[capsule] DCA keys not set — generating ephemeral keys (dev only)");
+  const [signing, issuer] = await Promise.all([
+    generateEcdsaP256KeyPair().then((kp) => exportP256KeyPairPem(kp.privateKey, kp.publicKey)),
+    generateEcdhP256KeyPair().then((kp) => exportP256KeyPairPem(kp.privateKey, kp.publicKey)),
+  ]);
+  return {
+    signingPrivateKeyPem: signing.privateKeyPem,
+    signingPublicKeyPem: signing.publicKeyPem,
+    issuerPrivateKeyPem: issuer.privateKeyPem,
+    issuerPublicKeyPem: issuer.publicKeyPem,
+    periodKeySecret: Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString("base64"),
+  };
 }
 
-function env(name: string): string {
-  const v = process.env[name] ?? (import.meta.env as Record<string, string>)[name];
-  if (!v) throw new Error(`Missing environment variable: ${name}`);
-  return v;
+interface Dca {
+  publisher: DcaPublisher;
+  issuer: DemoIssuer;
 }
 
-export async function getPublisher(): Promise<DcaPublisher> {
-  if (!_publisher) {
-    const keys = await getDcaKeys();
-    _publisher = createDcaPublisher({
-      domain: DEMO_DOMAIN,
+async function createDca(): Promise<Dca> {
+  const keys = await loadKeys();
+  const [publisher, issuer] = await Promise.all([
+    createDcaPublisher({
+      origin: DEMO_ORIGIN,
       signingKeyPem: keys.signingPrivateKeyPem,
-      rotationSecret: getRotationSecret(),
-      rotationIntervalHours: ROTATION_INTERVAL_HOURS,
-    });
-  }
-  return _publisher;
-}
-
-export async function getIssuer(): Promise<DcaIssuerServer> {
-  if (!_issuer) {
-    const keys = await getDcaKeys();
-    _issuer = createDcaIssuer({
+      signingKid: DEMO_SIGNING_KID,
+      periodKeySecret: keys.periodKeySecret,
+      issuers: [
+        {
+          issuerName: DEMO_ISSUER_NAME,
+          keyId: DEMO_KEY_ID,
+          publicKeyPem: keys.issuerPublicKeyPem,
+        },
+      ],
+    }),
+    createDemoIssuer({
       issuerName: DEMO_ISSUER_NAME,
-      privateKeyPem: keys.issuerPrivateKeyPem,
       keyId: DEMO_KEY_ID,
-      trustedPublisherKeys: {
-        [DEMO_DOMAIN]: keys.signingPublicKeyPem,
+      openingKeyPem: keys.issuerPrivateKeyPem,
+      publisher: {
+        origin: DEMO_ORIGIN,
+        signingKid: DEMO_SIGNING_KID,
+        signingPublicKeyPem: keys.signingPublicKeyPem,
       },
-    });
-  }
-  return _issuer;
+      accessGroupFor: (resourceId) => articles[resourceId]?.tier,
+    }),
+  ]);
+  return { publisher, issuer };
 }
 
-export async function getIssuerPublicKeyPem(): Promise<string> {
-  const keys = await getDcaKeys();
-  return keys.issuerPublicKeyPem;
+let dcaPromise: Promise<Dca> | undefined;
+
+function getDca(): Promise<Dca> {
+  return (dcaPromise ??= createDca());
 }
 
-// ── Render cache ────────────────────────────────────────────────────────
-interface CachedRender {
-  data: DcaRenderResult;
-  tier: string;
-  rotationBucket: number;
+export async function getIssuer(): Promise<DemoIssuer> {
+  return (await getDca()).issuer;
 }
-const renderCache = new Map<string, CachedRender>();
 
-/**
- * Bucket aligned to the configured rotation interval. Re-renders happen when
- * the bucket flips, so cache invalidation matches wrap-key rotation.
- */
-function getCurrentRotationBucket(): number {
-  return Math.floor(Date.now() / (ROTATION_INTERVAL_HOURS * 60 * 60 * 1000));
-}
+/** Rendered markup by resourceId, kept for the hour its period keys cover. */
+const renderCache = new Map<string, { markup: string; hour: number }>();
 
 /**
- * Render a DCA-encrypted article.
- *
- * Looks up the article by resourceId and uses:
- * - contentName: "bodytext" (stable content identity)
- * - scope: article tier (access scope)
+ * Encrypt an article and return the markup to embed: the `dca-data` and
+ * `dca-sealed-content` script elements. Null for an unknown article.
  */
-export async function renderDcaArticle(
-  resourceId: string,
-): Promise<{ result: DcaRenderResult; tier: string } | null> {
-  const rotationBucket = getCurrentRotationBucket();
+export async function renderDcaArticle(resourceId: string): Promise<string | null> {
+  const hour = Math.floor(Date.now() / 3_600_000);
   const cached = renderCache.get(resourceId);
-  if (cached && cached.rotationBucket === rotationBucket) {
-    return { result: cached.data, tier: cached.tier };
-  }
+  if (cached?.hour === hour) return cached.markup;
 
-  const { articles } = await import("./articles");
   const article = articles[resourceId];
   if (!article) return null;
 
-  const publisher = await getPublisher();
-  const issuerPub = await getIssuerPublicKeyPem();
-
-  const result = await publisher.render({
+  const { publisher } = await getDca();
+  const { markup } = await publisher.render({
     resourceId,
-    contentItems: [
-      {
-        contentName: "bodytext",
-        scope: article.tier,
-        content: article.premiumContent,
-        contentType: "text/html",
-      },
-    ],
-    issuers: [
-      {
-        issuerName: DEMO_ISSUER_NAME,
-        publicKeyPem: issuerPub,
-        keyId: DEMO_KEY_ID,
-        unlockUrl: "/api/unlock",
-        scopes: [article.tier],
-      },
-    ],
-    resourceData: {
-      title: article.title,
-      author: article.author,
-    },
+    data: { title: article.title, author: article.author },
+    items: [{ name: "bodytext", value: article.premiumContent, accessGroups: [article.tier] }],
   });
 
-  renderCache.set(resourceId, { data: result, tier: article.tier, rotationBucket });
-  return { result, tier: article.tier };
+  renderCache.set(resourceId, { markup, hour });
+  return markup;
 }
-
-export { DEMO_ISSUER_NAME };

@@ -180,17 +180,13 @@ export default function DemoPage() {
         </h3>
         <ol style={{ paddingLeft: '1.5rem', lineHeight: '1.8' }}>
           <li>
-            <strong>First visit:</strong> Your browser generates an RSA key pair, stored 
-            securely in IndexedDB with <code>extractable: false</code>.
+            <strong>Unlock Article:</strong> The issuer returns the article&apos;s{" "}
+            <em>content key</em>. It opens this article only and is not stored.
           </li>
           <li>
-            <strong>Unlock Article:</strong> Returns a one-time <em>contentKey</em> — 
-            works for a single article, non-cacheable.
-          </li>
-          <li>
-            <strong>Unlock Tier:</strong> Returns <em>periodKeys</em> derived via HKDF 
-            from the tier&apos;s <code>contentName</code>. Cached for 1 hour and reusable 
-            across all articles in the same tier.
+            <strong>Unlock Tier:</strong> The issuer returns the tier&apos;s{" "}
+            <em>period keys</em>. Each covers one hour, is stored in the browser and
+            opens every article in the tier.
           </li>
           <li>
             <strong>Cross-article unlock:</strong> Articles in the same tier share period 

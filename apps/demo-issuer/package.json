@@ -1,0 +1,13 @@
+{
+  "name": "@sesamy/demo-issuer",
+  "version": "0.0.0",
+  "private": true,
+  "description": "DCA v1 issuer shared by the demo apps. Not published.",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./index.d.ts",
+      "default": "./index.js"
+    }
+  }
+}

@@ -10,8 +10,9 @@
     "lint": "next lint"
   },
   "dependencies": {
-    "@sesamy/capsule": "0.13.0",
-    "@sesamy/capsule-server": "0.13.1",
+    "@sesamy/capsule": "workspace:*",
+    "@sesamy/capsule-server": "workspace:*",
+    "@sesamy/demo-issuer": "workspace:*",
     "next": "^14.2.0",
     "react": "^18.2.0",
     "react-dom": "^18.2.0",
