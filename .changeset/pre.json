@@ -5,7 +5,11 @@
     "capsule-demo": "0.1.0",
     "@sesamy/demo-astro": "0.9.1",
     "@sesamy/capsule": "0.13.0",
-    "@sesamy/capsule-server": "0.13.1"
+    "@sesamy/capsule-server": "0.13.1",
+    "@sesamy/demo-issuer": "0.0.0"
   },
-  "changesets": []
+  "changesets": [
+    "dca-v1-client",
+    "dca-v1-publisher"
+  ]
 }

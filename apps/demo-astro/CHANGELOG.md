@@ -1,5 +1,13 @@
 # @sesamy/demo-astro
 
+## 0.9.2-next.0
+
+### Patch Changes
+
+- Updated dependencies [[`32c2e7a`](https://github.com/sesamyab/capsule/commit/32c2e7a68995e4cbc84b1a9fc23a7f4a23f8d0c9), [`12e1900`](https://github.com/sesamyab/capsule/commit/12e19009acf6b5efcf325057f7f9451d6d320a4e)]:
+  - @sesamy/capsule@0.14.0-next.0
+  - @sesamy/capsule-server@1.0.0-next.0
+
 ## 0.9.1
 
 ### Patch Changes
