@@ -62,7 +62,7 @@ export interface DcaV1ProcessOptions {
 
 type Opener = (contentName: string) => Promise<OpenedContent>;
 
-function dcaCode(err: unknown): unknown {
+export function dcaCode(err: unknown): unknown {
     return (err as { code?: unknown } | null)?.code;
 }
 
@@ -128,7 +128,7 @@ async function readablePersistentCache(storage: CacheStorage): Promise<PeriodKey
  * The issuer to ask: the first one in the page's `issuerData` that has a
  * configured unlock URL, else the first one.
  */
-function defaultIssuerName(dcaData: unknown, unlockUrls: Record<string, string>): string | undefined {
+export function defaultIssuerName(dcaData: unknown, unlockUrls: Record<string, string>): string | undefined {
     const issuerData = (dcaData as { issuerData?: unknown } | null)?.issuerData;
     if (!Array.isArray(issuerData)) return undefined;
     const names = issuerData
@@ -138,7 +138,7 @@ function defaultIssuerName(dcaData: unknown, unlockUrls: Record<string, string>)
 }
 
 /** What upstream reported for one attempt, for a "still locked" error. */
-function attemptReport(result: UnlockResult | null | undefined): Record<string, unknown> | undefined {
+export function attemptReport(result: UnlockResult | null | undefined): Record<string, unknown> | undefined {
     if (!result) return undefined;
     if ("skipped" in result) return { skipped: result.skipped };
     const application = result.application as Record<string, unknown> | null;
