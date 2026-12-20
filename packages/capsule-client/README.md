@@ -113,6 +113,7 @@ try {
 - It keeps no keys between calls. Don't use one `DcaClient` for several readers on a server: it can keep period keys, which open other articles in the same access group.
 - The result is readable content for one reader. Never store it in a shared cache.
 - Set `publisherOrigin` from your own configuration. Content signed for another origin is refused with a `"dca_origin_mismatch"` error.
+- It returns text only. An item that is not UTF-8 text, such as an image, is refused with a `"dca_not_text"` error.
 - Share links are not handled; leave those pages to the browser.
 
 ### Step-by-Step (0.10 pages)
