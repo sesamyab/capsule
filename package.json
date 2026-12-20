@@ -11,6 +11,7 @@
     "generate-keys": "node scripts/generate-keys.mjs",
     "clean": "pnpm -r exec rm -rf node_modules dist .next && rm -rf node_modules",
     "demo": "pnpm --filter capsule-demo",
+    "worker": "pnpm --filter @sesamy/demo-worker",
     "client": "pnpm --filter @sesamy/capsule",
     "js-server": "pnpm --filter @sesamy/capsule-server",
     "changeset": "changeset",

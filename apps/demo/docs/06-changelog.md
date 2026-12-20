@@ -3,7 +3,35 @@
 Protocol and library changes by version. Each entry describes what changed,
 why, and whether it's backwards compatible.
 
-## v0.12 (Latest)
+## v1.0 (DCA v1)
+
+`@sesamy/capsule-server` 1.0 and `@sesamy/capsule` 0.14, published under the `next`
+tag on npm.
+
+### Pages Follow DCA v1
+
+[Breaking change]
+
+The publisher now renders [DCA v1](https://github.com/publishlab/delegated-content-access)
+pages: `dca-data` and `dca-sealed-content` instead of `dca-manifest`.
+
+- No secret is shared with the issuer. `periodKeySecret` replaces
+  `rotationSecret` and stays with the publisher.
+- The unlock URL is set in the client, not in the page.
+- Share links carry a standard `dca-share+jwt` grant.
+- `createDcaIssuer` is removed. Use the DCA reference issuer.
+
+The client reads both formats, so cached 0.10 pages keep working. See
+[Moving from 0.x](/server#moving-from-0-x).
+
+### Unlock on the Server
+
+[New]
+
+`unlockDcaDelivery` opens an article without a browser, for example in Next.js or
+a Cloudflare Worker. See [Unlock on the server](/server-unlock).
+
+## v0.12
 
 v0.12 completes the JWKS story. v0.11 let publishers discover **issuer**
 encryption keys via JWKS; v0.12 lets issuers discover **publisher** signing

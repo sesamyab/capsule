@@ -23,7 +23,7 @@ export default async function ArticlePage({ params }: ArticlePageProps) {
   }
 
   // Render DCA-encrypted content server-side
-  const dcaMarkup = await renderDcaArticle(slug, originOf(headers()));
+  const dcaMarkup = (await renderDcaArticle(slug, originOf(headers())))?.markup;
 
   // Build the cleartext ad manifest (entitlement-independent, cache-stable).
   const adManifest = article.ads

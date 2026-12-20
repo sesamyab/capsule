@@ -12,6 +12,7 @@ export function Navigation() {
           <Link href="/glossary">Glossary</Link>
           <Link href="/client">Client</Link>
           <Link href="/server">Server</Link>
+          <Link href="/server-unlock">Server Unlock</Link>
           <Link href="/demo">Demo</Link>
           <Link href="/changelog">Changelog</Link>
           <Link href="/roadmap">Roadmap</Link>

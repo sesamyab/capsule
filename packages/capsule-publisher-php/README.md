@@ -1,6 +1,6 @@
 # sesamy/capsule-publisher
 
-A [DCA v1](https://github.com/publishlab/delegated-content-access) publisher for PHP, mainly for WordPress plugins. Its pages are wire-identical to those of [`@sesamy/capsule-server`](../capsule-server) 1.0 (`createDcaPublisher`): the same configuration, the same validation, the same `dca-data` and `dca-sealed-content` markup and the same share grants. Any DCA v1 issuer and reader opens them, including `@sesamy/capsule`; sesamy-js does once a release reads `dca-data` pages (see the migration section).
+A [DCA v1](https://github.com/publishlab/delegated-content-access) publisher for PHP, mainly for WordPress plugins. Its pages are wire-identical to those of [`@sesamy/capsule-server`](../capsule-server) 1.0 (`createDcaPublisher`): the same configuration, the same validation, the same `dca-data` and `dca-sealed-content` markup and the same share grants. Any DCA v1 issuer and reader opens them, including `@sesamy/capsule` and sesamy-js 1.146 or later.
 
 This is version 2.0.0. Packagist reads versions from git tags: 2.0.0 is published when the `v2.0.0` tag is pushed at release. Until then the latest tag, `v1.0.0`, is the DCA 0.10 publisher. See [CHANGELOG.md](CHANGELOG.md).
 
@@ -85,12 +85,7 @@ Everything under `Dca\`, `Crypto\` and `TestSources` is internal.
 
 ## Migrating the WordPress plugin from 1.x
 
-1.x wrote DCA 0.10 pages (`script.dca-manifest`); 2.0 writes DCA v1 pages (`script.dca-data` and `script.dca-sealed-content`). Today's sesamy-js reads only `dca-manifest`. Switch a site to 2.0 only when both are in place:
-
-- a sesamy-js release that reads `dca-data` pages (api-proxy PR 4), and
-- the Sesamy issuer answering DCA v1 unlock requests for the site's vendor.
-
-Until then a 2.0 page shows readers the preview only. Once a sesamy-js release reads both formats, sites can move one at a time, and pages cached under 0.10 keep opening.
+1.x wrote DCA 0.10 pages (`script.dca-manifest`); 2.0 writes DCA v1 pages (`script.dca-data` and `script.dca-sealed-content`). Sesamy issues keys for both. The site must load sesamy-js 1.146 or later, with `vendorId` set in its configuration: older releases read only `dca-manifest`, and show readers of a 2.0 page the preview only. sesamy-js 1.146 reads both formats, so sites can move one at a time, and pages cached under 0.10 keep opening.
 
 | 1.x | 2.0 |
 | --- | --- |
@@ -98,7 +93,7 @@ Until then a 2.0 page shows readers the preview only. Once a sesamy-js release r
 | `signingKeyId:` (optional) | `signingKid:` (required). Keep the stored `signing_key_id` and signing key: the publisher JWKS document is unchanged, and the key pinned with api-proxy keeps verifying |
 | `rotationSecret:` | `periodKeySecret:`. A new per-site secret (`random_bytes(32)`, stored base64url) rather than `rotation_secret`; it is never shared with Sesamy. See the key bundle below |
 | `issuerJwksResolver:` on the config, `IssuerConfig(issuerName, unlockUrl, jwksUri, scopes)` per render | `issuers:` on the config: `IssuerConfig('sesamy', $key['kid'], $key['publicKeyPem'])` from `IssuerJwksResolver::getActiveIssuerKeys($jwksUrl)`. The unlock URL is reader configuration, no longer on the page |
-| `ContentItem(contentName: $pass_sku, content: $content)` with the pass as the scope | `ContentItem($contentName, $content, accessGroups: ['<access-group>'])`, with the pass in `data.entitlementScopes`. See access groups below |
+| `ContentItem(contentName: $pass_sku, content: $content)` with the pass as the scope | `ContentItem($contentName, $content, accessGroups: [$pass_sku])`, with the pass in `data.entitlementScopes`. See access groups below |
 | `RenderOptions(resourceId, contentItems, issuers, resourceData: ['title' => …, 'url' => …])` | `RenderOptions(resourceId, data: ['entitlementScopes' => [$pass_sku], 'resourceUrl' => $permalink, 'title' => …], items)`. `url` becomes `resourceUrl`, which must be https: on an http site `render()` throws, and readers see only the preview |
 | `$result->manifestScript` (one `dca-manifest` script), `$result->manifest`, `jsonString()` | `$result->markup` (the `dca-data` and `dca-sealed-content` scripts), `$result->dcaData`, `$result->sealedContent` |
 | `createShareLinkToken(ShareLinkOptions)` | `createShareGrant(ShareGrantOptions)` |
@@ -107,7 +102,7 @@ Until then a 2.0 page shows readers the preview only. Once a sesamy-js release r
 
 **The key bundle.** `Service::keys_complete()` treats a bundle with a missing field as corrupt, and `ensure_keys()` then generates a whole new bundle. Adding `period_key_secret` to the fields it checks would therefore replace the signing key on every existing site, and the new key is not the one pinned with api-proxy, so every page fails verification. Add `period_key_secret` to the existing bundle instead: when it is missing, generate only that field and write it back into the same option, keeping every other field. Never regenerate the bundle for a missing `period_key_secret`. Every node of a site must read the same secret.
 
-**Access groups.** An access group names the period keys an issuer grants; readers reuse a period key across every article of its group. The group names are an open contract: they must be the names the Sesamy issuer grants, which are defined with the api-proxy issuer in PR 4. Until then, `'<access-group>'` above is a placeholder, not a rule. Names follow the identifier grammar (a letter, then letters, digits, `_`, `:` or `-`, at most 64 characters), so a pass SKU used as a name must fit it.
+**Access groups.** An access group names the period keys an issuer grants; readers reuse a period key across every article of its group. Sesamy grants a group only when its name is exactly the SKU of a pass the reader holds. Names follow the identifier grammar (a letter, then letters, digits, `_`, `:` or `-`, at most 64 characters). When a pass SKU does not fit it, for example because it is a URL, leave `accessGroups` out: readers then get content keys, one article at a time.
 
 **Issuer keys.** A page names one issuer key. 1.x sealed to every active key in the issuer's JWKS, so each of them is a key the issuer opens with. If `getActiveIssuerKeys()` returns more than one, take the first in JWKS order and keep its `kid` as `keyId` while it stays in the list; switch to the new first key only when the issuer retires or removes it. A new issuer key is a new `IssuerConfig` (rebuild the `Publisher`).
 
