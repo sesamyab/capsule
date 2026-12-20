@@ -11,6 +11,9 @@ import { createDeliveryClient } from "./vendor/dca/integration-client/createDeli
 /** The `code` of the error when the content is signed for another site. */
 export const DCA_ORIGIN_MISMATCH = "dca_origin_mismatch";
 
+/** The `code` of the error when an item is not UTF-8 text, such as an image. */
+export const DCA_NOT_TEXT = "dca_not_text";
+
 export interface DcaDelivery {
     /** The `dcaData` from `publisher.render()`, or the parsed `script.dca-data`. */
     dcaData: object;
@@ -45,7 +48,8 @@ export interface UnlockDcaDeliveryOptions {
  *
  * Resolves with every item opened, or rejects: with the same error `unlockFn`
  * threw, or with an error whose `code` is "dca_not_delivered" when the issuer
- * answered without keys for every item.
+ * answered without keys for every item. Only text can be returned: an item that
+ * is not valid UTF-8 rejects with `code` "dca_not_text".
  */
 export async function unlockDcaDelivery(
     { dcaData, sealedContent }: DcaDelivery,
@@ -89,12 +93,15 @@ export async function unlockDcaDelivery(
     const content: Record<string, string> = {};
     const missing: string[] = [];
     for (const name of names) {
+        let opened;
         try {
-            content[name] = new TextDecoder().decode((await client.openLocal(name)).bytes);
+            opened = await client.openLocal(name);
         } catch (err) {
             if (dcaCode(err) !== "no_key") throw err;
             missing.push(name);
+            continue;
         }
+        content[name] = decodeText(name, opened);
     }
     if (missing.length > 0) {
         throw Object.assign(new Error(`DCA: no key provided for "${missing[0]}"`), {
@@ -103,4 +110,19 @@ export async function unlockDcaDelivery(
         });
     }
     return content;
+}
+
+/** Decode strictly: the default decoder would silently replace binary bytes. */
+function decodeText(
+    name: string,
+    { bytes, contentType }: { bytes: Uint8Array; contentType: string },
+): string {
+    try {
+        return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+    } catch {
+        throw Object.assign(new Error(`DCA: "${name}" (${contentType}) is not UTF-8 text`), {
+            code: DCA_NOT_TEXT,
+            details: { contentName: name, contentType },
+        });
+    }
 }

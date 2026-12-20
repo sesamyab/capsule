@@ -114,6 +114,7 @@ try {
 - It keeps no keys between calls. Don't use one `DcaClient` for several readers on a server: it can keep period keys, which open other articles in the same access group.
 - The result is readable content for one reader. Never store it in a shared cache.
 - Set `publisherOrigin` from your own configuration. Content signed for another origin is refused with a `"dca_origin_mismatch"` error.
+- It returns text only. An item that is not UTF-8 text, such as an image, is refused with a `"dca_not_text"` error.
 - Share links are not handled; leave those pages to the browser.
 
 Sesamy takes the request inside its own envelope. Use `https://api2.sesamy.com/content/unlock` as the unlock URL, the reader's access token as `Authorization: Bearer`, and this body:

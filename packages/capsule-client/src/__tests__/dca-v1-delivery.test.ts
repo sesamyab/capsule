@@ -138,6 +138,26 @@ describe("unlockDcaDelivery", () => {
         });
     });
 
+    it("returns text given as bytes, and rejects bytes that are not text", async () => {
+        const unlockFn = issuer({ contentNames: ["scores", "photo"] });
+        const scores = {
+            name: "scores",
+            value: new TextEncoder().encode('{"home":2}'),
+            contentType: "application/json",
+        };
+        expect(await unlockDcaDelivery(await render(scores), { ...options, unlockFn })).toEqual({
+            scores: '{"home":2}',
+        });
+
+        const photo = { name: "photo", value: new Uint8Array([255]), contentType: "image/jpeg" };
+        await expect(
+            unlockDcaDelivery(await render(photo), { ...options, unlockFn }),
+        ).rejects.toMatchObject({
+            code: "dca_not_text",
+            details: { contentName: "photo", contentType: "image/jpeg" },
+        });
+    });
+
     it("refuses content signed for another origin, without a request", async () => {
         const unlockFn = issuer({ contentNames: ["bodytext"] });
         await expect(
