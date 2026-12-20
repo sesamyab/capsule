@@ -131,18 +131,28 @@ export function LockedArticle({ markup }: { markup: string }) {
   const [locked, setLocked] = useState(true);
 
   useEffect(() => {
+    const element = root.current!;
     const client = new DcaClient({ unlockUrls });
+    let current = true;
+    setLocked(true);
     client
-      .processPage({ root: root.current! })
+      .processPage({ root: element })
       .then((content) => {
-        client.renderToPage(content, root.current!);
+        if (!current) return; // another article has taken its place
+        client.renderToPage(content, element);
         setLocked(false);
       })
-      .catch(() => setLocked(true));
-  }, []);
+      .catch(() => {
+        if (current) setLocked(true);
+      });
+    return () => {
+      current = false;
+    };
+  }, [markup]);
 
+  // The key gives each article a new element, so no text is left from the last one
   return (
-    <div ref={root}>
+    <div ref={root} key={markup}>
       <div dangerouslySetInnerHTML={{ __html: markup }} />
       <div data-dca-content-name="bodytext" suppressHydrationWarning />
       {locked && <p>This article is for subscribers.</p>}

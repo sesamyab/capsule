@@ -32,8 +32,9 @@ specification is the authority on every detail.
    returns them.
 6. The client decrypts the content.
 
-The issuer never receives the content, and the publisher never learns who reads
-what.
+The issuer never receives the content. When the browser unlocks an article, it
+asks the issuer itself and your server takes no part. When your server unlocks
+it, your server knows which reader opened which article.
 
 ## What a Page Carries
 
@@ -64,8 +65,8 @@ A page holds two JSON script elements, and a placeholder for each locked item:
       "contentName": "bodytext",
       "contentType": "text/html",
       "keys": [
-        { "accessGroup": "premium", "period": "261219T1200", "key": "..." },
-        { "accessGroup": "premium", "period": "261219T1300", "key": "..." }
+        { "accessGroup": "sid:acme-plus-monthly", "period": "261219T1200", "key": "..." },
+        { "accessGroup": "sid:acme-plus-monthly", "period": "261219T1300", "key": "..." }
       ]
     }
   ],
@@ -76,8 +77,8 @@ A page holds two JSON script elements, and a placeholder for each locked item:
       "sealed": {
         "contentKeys": [{ "contentName": "bodytext", "key": "..." }],
         "periodKeys": [
-          { "accessGroup": "premium", "period": "261219T1200", "key": "..." },
-          { "accessGroup": "premium", "period": "261219T1300", "key": "..." }
+          { "accessGroup": "sid:acme-plus-monthly", "period": "261219T1200", "key": "..." },
+          { "accessGroup": "sid:acme-plus-monthly", "period": "261219T1300", "key": "..." }
         ]
       }
     }
@@ -122,7 +123,7 @@ The client sends:
   "keyId": "enc-1",
   "sealed": {
     "contentKeys": [{ "contentName": "bodytext", "key": "..." }],
-    "periodKeys": [{ "accessGroup": "premium", "period": "261219T1200", "key": "..." }]
+    "periodKeys": [{ "accessGroup": "sid:acme-plus-monthly", "period": "261219T1200", "key": "..." }]
   }
 }
 ```
@@ -133,7 +134,7 @@ The issuer answers with the keys the reader may use:
 {
   "keys": {
     "contentKeys": [{ "contentName": "bodytext", "key": "..." }],
-    "periodKeys": [{ "accessGroup": "premium", "period": "261219T1200", "key": "..." }]
+    "periodKeys": [{ "accessGroup": "sid:acme-plus-monthly", "period": "261219T1200", "key": "..." }]
   }
 }
 ```

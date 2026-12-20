@@ -47,7 +47,7 @@ const { markup } = await publisher.render({
     resourceId: "article-123",
     data: { entitlementScopes: ["sid:acme-plus-monthly"] },
     items: [
-        { name: "bodytext", value: "<p>The full article…</p>", accessGroups: ["premium"] },
+        { name: "bodytext", value: "<p>The full article…</p>", accessGroups: ["sid:acme-plus-monthly"] },
     ],
 });
 
@@ -79,7 +79,7 @@ const { dcaData, sealedContent, markup } = await publisher.render({
     resourceId: "article-123",
     data: { entitlementScopes: ["sid:acme-plus-monthly"] },
     items: [
-        { name: "bodytext", value: "<p>The full article…</p>", accessGroups: ["premium"] },
+        { name: "bodytext", value: "<p>The full article…</p>", accessGroups: ["sid:acme-plus-monthly"] },
         { name: "factbox", value: "<p>Key figures…</p>" },
         { name: "scores", value: new TextEncoder().encode('{"home":2}'), contentType: "application/json" },
     ],

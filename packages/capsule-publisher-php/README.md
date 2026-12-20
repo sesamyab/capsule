@@ -34,7 +34,7 @@ $publisher = new Publisher(new PublisherConfig(
 $result = $publisher->render(new RenderOptions(
     resourceId: 'article-123',
     data: ['entitlementScopes' => ['sid:acme-plus-monthly']],
-    items: [new ContentItem('bodytext', '<p>Premium article body</p>', accessGroups: ['premium'])],
+    items: [new ContentItem('bodytext', '<p>Premium article body</p>', accessGroups: ['sid:acme-plus-monthly'])],
 ));
 
 echo $result->markup; // <script type="application/json" class="dca-data">…</script> and the dca-sealed-content carrier

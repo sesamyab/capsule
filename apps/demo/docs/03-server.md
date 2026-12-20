@@ -142,6 +142,10 @@ const token = await publisher.createShareGrant({
 const link = `https://www.acme-news.example/articles/article-123?share=${token}`;
 ```
 
+The issuer must support share links (DCA recipient grants) and accept your
+signing key for them. Otherwise the link opens a locked article. Ask your issuer
+before you offer sharing.
+
 Check that the person may share the article before you create the link. Anyone
 who has it can read those items until it expires.
 
@@ -207,5 +211,9 @@ See the [PHP package README](https://github.com/sesamyab/capsule/tree/main/packa
 | `createShareLinkToken` | `createShareGrant` |
 | `createDcaIssuer` | Removed. See [Running your own issuer](#running-your-own-issuer). |
 
-Move in this order: first the client and the issuer, then the publisher. The
-client reads both formats, so cached 0.10 pages keep working.
+Move in this order: first the client and the issuer, then the publisher.
+
+The client reads both formats, but it sends a 0.10 page's request to the unlock
+URL in that page. Keep the 0.10 issuer running at that URL until every cached
+0.10 page has expired, or those pages can't be unlocked. Sesamy answers both
+formats.

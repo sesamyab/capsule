@@ -1,6 +1,7 @@
 import { cookies, headers } from "next/headers";
 import Link from "next/link";
 import { notFound } from "next/navigation";
+import { AboveLockAds, ArticleAdSetup } from "@/components/ArticleAds";
 import { DemoLayout } from "@/components/DemoLayout";
 import { EncryptedSection } from "@/components/EncryptedSection";
 import { getArticle } from "@/lib/articles";
@@ -41,6 +42,9 @@ export default async function ServerArticlePage({ params }: ServerArticlePagePro
       {/* Locked: send the encrypted article, so the browser can unlock it */}
       {!content && <div dangerouslySetInnerHTML={{ __html: delivery.markup }} />}
 
+      {/* Signing in or out swaps the article, and its ad markers, without a page load */}
+      <ArticleAdSetup article={article} adsKey={content ? "unlocked" : "locked"} />
+
       <main className="article-page">
         <article {...({ "publisher-content-id": article.id } as Record<string, string>)}>
           <header className="article-header">
@@ -63,6 +67,8 @@ export default async function ServerArticlePage({ params }: ServerArticlePagePro
               <p key={i}>{paragraph}</p>
             ))}
           </section>
+
+          <AboveLockAds article={article} />
 
           <section className="premium-section">
             {content ? (

@@ -265,8 +265,10 @@ In CloudFront, forward the session cookie to the function and use the
 module, since it creates the publisher with a top-level `await`.
 
 **Lambda@Edge** is a poor fit. It has no environment variables for the keys, and
-it can't read the page your origin returns. CloudFront Functions can't make
-network requests, so they can't unlock at all.
+it can't read the page your origin returns.
+
+**CloudFront Functions** can't unlock an article. They can make one network call,
+limited to 10 KB and one second, but have no Web Crypto to decrypt with.
 
 ## When Unlocking Fails
 
@@ -277,6 +279,7 @@ network requests, so they can't unlock at all.
 | The error your `unlockFn` threw | The issuer refused or could not be reached. |
 | `code: "dca_not_delivered"` | The issuer answered without keys for every item. `details.missing` lists them. |
 | `code: "dca_origin_mismatch"` | The content is signed for another site than `publisherOrigin`. |
+| `code: "dca_not_text"` | An item is not UTF-8 text, for example an image. Only text can be unlocked this way. |
 
 The example above handles them all the same way: log the error and send the
 encrypted article.

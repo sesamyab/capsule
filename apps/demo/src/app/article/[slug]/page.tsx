@@ -4,7 +4,7 @@ import { getArticle, getAllArticleIds } from "@/lib/articles";
 import { originOf } from "@/lib/capsule";
 import { renderDcaArticle } from "@/lib/server-encryption";
 import { EncryptedSection } from "@/components/EncryptedSection";
-import { AdDemoScripts } from "@/components/AdDemoScripts";
+import { AboveLockAds, ArticleAdSetup } from "@/components/ArticleAds";
 import { DemoLayout } from "@/components/DemoLayout";
 
 /** Opt out of static generation — secrets are not available at build time */
@@ -24,22 +24,6 @@ export default async function ArticlePage({ params }: ArticlePageProps) {
 
   // Render DCA-encrypted content server-side
   const dcaMarkup = (await renderDcaArticle(slug, originOf(headers())))?.markup;
-
-  // Build the cleartext ad manifest (entitlement-independent, cache-stable).
-  const adManifest = article.ads
-    ? {
-        version: "1.0",
-        page: { contentId: article.id },
-        slots: article.ads.slots.map((s) => ({
-          id: s.id,
-          contentId: article.id,
-          sizes: s.sizes,
-          minHeight: s.minHeight,
-          lazy: s.lazy ?? false,
-          adUnitPath: s.adUnitPath,
-        })),
-      }
-    : null;
 
   return (
     <DemoLayout>
@@ -62,18 +46,7 @@ export default async function ArticlePage({ params }: ArticlePageProps) {
         />
       )}
 
-      {/* Cleartext ad manifest — outside the encrypted payload, cache-stable.
-          See the Ads API guide. */}
-      {adManifest && (
-        <script
-          type="application/json"
-          className="dca-ad-manifest"
-          dangerouslySetInnerHTML={{
-            __html: JSON.stringify(adManifest).replace(/</g, "\\u003c"),
-          }}
-        />
-      )}
-      {article.ads && <AdDemoScripts />}
+      <ArticleAdSetup article={article} />
 
       <main className="article-page">
         {/* publisher-content-id is the Capsule contentId; spread to satisfy JSX typing */}
@@ -99,18 +72,7 @@ export default async function ArticlePage({ params }: ArticlePageProps) {
             ))}
           </section>
 
-          {/* Page ad OUTSIDE the lock — a normal page ad, filled immediately. */}
-          {article.ads?.slots
-            .filter((s) => s.placement === "above-lock")
-            .map((s) => (
-              <div
-                key={s.id}
-                className="dca-ad-slot"
-                data-dca-ad={s.id}
-                data-dca-ad-size={s.sizes.map(([w, h]) => `${w}x${h}`).join(",")}
-                style={{ minHeight: s.minHeight }}
-              />
-            ))}
+          <AboveLockAds article={article} />
 
           <section className="premium-section">
             {/* DCA client-side decryption component */}
