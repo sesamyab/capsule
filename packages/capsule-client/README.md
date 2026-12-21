@@ -77,6 +77,45 @@ With no `issuerName` option, the client asks the first issuer in the page's `iss
 
 The reference client tells a wrong key from other failures with `instanceof DOMException`. jsdom replaces the global `DOMException`, while Node's WebCrypto throws Node's own, so under a jsdom test environment a wrong key fails the page instead of falling back to the issuer. Restore Node's `DOMException` in such a setup, as `src/__tests__/dca-v1.test.ts` does. Browsers are not affected.
 
+### Unlock on a server (v1)
+
+`unlockDcaDelivery` unlocks v1 content without a DOM, for example in a server component or a Cloudflare Worker. It takes what `publisher.render()` in `@sesamy/capsule-server` returns:
+
+```typescript
+import { unlockDcaDelivery } from "@sesamy/capsule";
+
+const { dcaData, sealedContent, markup } = await publisher.render(article);
+let html: string;
+try {
+  const content = await unlockDcaDelivery(
+    { dcaData, sealedContent },
+    {
+      publisherOrigin: "https://www.acme-news.example",
+      unlockUrls: { sesamy: "https://issuer.example/dca/unlock" },
+      unlockFn: async (url, request) => {
+        const res = await fetch(url, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Authorization: `Bearer ${readerToken}` },
+          body: JSON.stringify(request),
+        });
+        if (!res.ok) throw new Error(`Unlock failed: ${res.status}`);
+        return res.json();
+      },
+    },
+  );
+  html = content.bodytext;
+} catch {
+  html = markup; // still encrypted; the browser can try
+}
+```
+
+- It resolves with every item opened, or rejects with the error `unlockFn` threw, or with a `"dca_not_delivered"` error, as `processPage` does.
+- It keeps no keys between calls. Don't use one `DcaClient` for several readers on a server: it can keep period keys, which open other articles in the same access group.
+- The result is readable content for one reader. Never store it in a shared cache.
+- Set `publisherOrigin` from your own configuration. Content signed for another origin is refused with a `"dca_origin_mismatch"` error.
+- It returns text only. An item that is not UTF-8 text, such as an image, is refused with a `"dca_not_text"` error.
+- Share links are not handled; leave those pages to the browser.
+
 ### Step-by-Step (0.10 pages)
 
 For more control, use the individual methods:

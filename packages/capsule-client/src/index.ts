@@ -51,6 +51,12 @@ export {
   type DcaErrorStage,
 } from "./ad-lifecycle";
 
+export {
+  unlockDcaDelivery,
+  type DcaDelivery,
+  type UnlockDcaDeliveryOptions,
+} from "./dca-v1-delivery";
+
 /** Standalone re-export of {@link DcaClient.getShareTokenFromUrl}. */
 export function parseShareToken(paramName?: string): string | null {
   return DcaClient.getShareTokenFromUrl(paramName);
