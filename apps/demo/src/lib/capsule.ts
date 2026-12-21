@@ -18,7 +18,7 @@ import {
 import { createDemoIssuer, type DemoIssuer } from "@sesamy/demo-issuer";
 import { articles } from "./articles";
 
-const DEMO_ISSUER_NAME = "sesamy-demo";
+export const DEMO_ISSUER_NAME = "sesamy-demo";
 const DEMO_KEY_ID = "demo-2026";
 const DEMO_SIGNING_KID = "demo-signing-2026";
 

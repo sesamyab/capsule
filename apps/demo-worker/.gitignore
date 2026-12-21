@@ -1,0 +1,4 @@
+public/browser.js
+dist/
+.wrangler/
+.dev.vars

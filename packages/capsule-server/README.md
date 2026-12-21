@@ -47,7 +47,7 @@ const { markup } = await publisher.render({
     resourceId: "article-123",
     data: { entitlementScopes: ["sid:acme-plus-monthly"] },
     items: [
-        { name: "bodytext", value: "<p>The full article…</p>", accessGroups: ["premium"] },
+        { name: "bodytext", value: "<p>The full article…</p>", accessGroups: ["sid:acme-plus-monthly"] },
     ],
 });
 
@@ -79,7 +79,7 @@ const { dcaData, sealedContent, markup } = await publisher.render({
     resourceId: "article-123",
     data: { entitlementScopes: ["sid:acme-plus-monthly"] },
     items: [
-        { name: "bodytext", value: "<p>The full article…</p>", accessGroups: ["premium"] },
+        { name: "bodytext", value: "<p>The full article…</p>", accessGroups: ["sid:acme-plus-monthly"] },
         { name: "factbox", value: "<p>Key figures…</p>" },
         { name: "scores", value: new TextEncoder().encode('{"home":2}'), contentType: "application/json" },
     ],
@@ -99,15 +99,17 @@ not the inputs.
 
 ### Data conventions for Sesamy
 
-Support for these members in Sesamy's issuer is upcoming. When present, the
-publisher checks their form; anything else in `data` is passed through
-unchecked.
+Sesamy's issuer reads these members. When present, the publisher checks their
+form; anything else in `data` is passed through unchecked.
 
 | Member | Type | Meaning |
 | --- | --- | --- |
 | `entitlementScopes` | `string[]` of non-empty strings | The passes that open this article, for example `["sid:acme-plus-monthly"]`. |
 | `paywallUrl` | absolute https URL | The paywall that applies when the reader has no entitlement. |
 | `resourceUrl` | absolute https URL | The canonical URL of the article. |
+
+Name each item's access group exactly as the pass SKU that opens it. Sesamy
+returns no period keys for a group that matches none of the reader's passes.
 
 Because `data` is signed, a reader cannot change which passes or paywall apply
 to an article.

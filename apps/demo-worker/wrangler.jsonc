@@ -1,0 +1,13 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "capsule-demo-worker",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-06-01",
+  // Serves public/browser.js, the client that unlocks in the browser
+  "assets": { "directory": "public" },
+  "build": { "command": "pnpm build:browser" },
+  "vars": {
+    // Signed into every page. Set it to the site's own https origin.
+    "PUBLISHER_ORIGIN": "https://www.acme-news.example"
+  }
+}

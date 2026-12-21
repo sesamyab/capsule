@@ -147,6 +147,13 @@ export function startGptAdAdapter(): void {
     }
 }
 
+/** Unbind from the page, so the next start reads its ad markers again. */
+export function stopGptAdAdapter(): void {
+    teardown?.();
+    teardown = null;
+    lastManifestKey = null;
+}
+
 function readManifest(): AdManifest | null {
     const el = document.querySelector("script.dca-ad-manifest");
     if (!el?.textContent) return null;

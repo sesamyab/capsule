@@ -17,10 +17,9 @@ export default function DemoPage() {
         marginBottom: '1.5rem',
         fontSize: '0.85rem'
       }}>
-        <strong>🔐 DCA Mode:</strong> Content is encrypted server-side using HKDF-derived 
-        period keys with <strong>1-hour</strong> rotation. Articles are grouped into 
-        <strong>tiers</strong> via <code>contentName</code> — articles in the same tier share 
-        period keys and can auto-unlock each other.
+        <strong>🔐 DCA v1:</strong> Each article is encrypted with its own content key.
+        Articles in the same <strong>tier</strong> share an access group, so one
+        period key, valid for <strong>1 hour</strong>, opens them all.
       </div>
 
       <h2>Demo Articles</h2>
@@ -167,6 +166,14 @@ export default function DemoPage() {
           </div>
         </Link>
       </div>
+
+      <h2 style={{ marginTop: '3rem' }}>Unlock on the Server</h2>
+      <p>
+        Here the article is opened before the page is sent.{" "}
+        <Link href="/article/premium-guide/server">Open an article</Link>, sign in as a
+        subscriber and view the source: the text is in the HTML.{" "}
+        <Link href="/server-unlock">How it works</Link>.
+      </p>
 
       <div style={{ 
         marginTop: '3rem',

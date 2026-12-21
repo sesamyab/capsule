@@ -14,16 +14,20 @@ import { useEffect } from "react";
 export function AdDemoScripts() {
     useEffect(() => {
         let cancelled = false;
+        let stop: (() => void) | undefined;
         (async () => {
             await import("@sesamy/capsule");
             if (cancelled) return;
             const { installFakeGoogletag } = await import("@/lib/fake-googletag");
-            const { startGptAdAdapter } = await import("@/lib/gpt-ad-adapter");
+            const { startGptAdAdapter, stopGptAdAdapter } = await import("@/lib/gpt-ad-adapter");
+            if (cancelled) return;
+            stop = stopGptAdAdapter;
             installFakeGoogletag();
             startGptAdAdapter();
         })();
         return () => {
             cancelled = true;
+            stop?.();
         };
     }, []);
 

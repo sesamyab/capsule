@@ -104,7 +104,8 @@ try {
     },
   );
   html = content.bodytext;
-} catch {
+} catch (error) {
+  console.error("Could not unlock on the server:", error);
   html = markup; // still encrypted; the browser can try
 }
 ```
@@ -115,6 +116,14 @@ try {
 - Set `publisherOrigin` from your own configuration. Content signed for another origin is refused with a `"dca_origin_mismatch"` error.
 - It returns text only. An item that is not UTF-8 text, such as an image, is refused with a `"dca_not_text"` error.
 - Share links are not handled; leave those pages to the browser.
+
+Sesamy takes the request inside its own envelope. Use `https://api2.sesamy.com/content/unlock` as the unlock URL, the reader's access token as `Authorization: Bearer`, and this body:
+
+```typescript
+body: JSON.stringify({ delivery: "dca", vendorId: "acme", request }),
+```
+
+See [Unlock on the server](../../apps/demo/docs/08-server-unlock.md) for Next.js on Vercel, Cloudflare Workers and AWS Lambda.
 
 ### Step-by-Step (0.10 pages)
 
