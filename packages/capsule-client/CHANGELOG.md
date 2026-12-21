@@ -1,5 +1,15 @@
 # @sesamy/capsule
 
+## 0.14.0-next.1
+
+### Minor Changes
+
+- [#51](https://github.com/sesamyab/capsule/pull/51) [`a360cd7`](https://github.com/sesamyab/capsule/commit/a360cd76648e57f745a60b1b502cbf9d7a20019f) Thanks [@markusahlstrand](https://github.com/markusahlstrand)! - Unlock DCA v1 content without a DOM
+
+  `unlockDcaDelivery` unlocks the `dcaData` and `sealedContent` from `publisher.render()` and returns the readable content, so a server or an edge worker can unlock an article for a signed-in reader. Until now v1 content could only be read from a page in the browser.
+
+  You send the unlock request yourself in `unlockFn`, with the reader's credentials. The function keeps no keys between calls, so one reader's keys are never used for another.
+
 ## 0.14.0-next.0
 
 ### Minor Changes
