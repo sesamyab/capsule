@@ -1,6 +1,6 @@
 {
   "name": "@sesamy/demo-worker",
-  "version": "0.0.0",
+  "version": "0.0.1-next.0",
   "private": true,
   "description": "Cloudflare Worker that renders, encrypts and unlocks DCA v1 articles. Not published.",
   "type": "module",
